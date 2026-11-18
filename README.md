@@ -1290,7 +1290,7 @@ needs no JavaScript and follows the browser's light or dark theme.
 - `/<repo>/blob/<path>` shows a file with syntax highlighting.
   `/<repo>/raw/<path>` downloads it.
 - `/<repo>/commit/<id>` shows one commit and its diff.
-- `/login`, `/logout` and `/style.css` are the server's own pages.
+- `/login`, `/logout`, `/style.css` and the icons are the server's own pages.
 
 ### Reserved names
 
@@ -1299,9 +1299,10 @@ segment of a new repository name, in any letter case. So `org/tree` and
 `docs/Log` are refused, but `org/trees` and `changelog` are fine. This is what
 lets a URL say where the repository name ends.
 
-The names `login`, `logout` and `style.css` cannot be the first segment of a
-new repository name, in any letter case. So `login` and `Login/tools` are
-refused, but `team/login` is fine.
+The names `login`, `logout`, `style.css`, `favicon.ico`, `favicon.svg` and
+`apple-touch-icon.png` cannot be the first segment of a new repository name,
+in any letter case. So `login` and `Login/tools` are refused, but `team/login`
+is fine.
 
 A repository created before this rule keeps working over SSH, git over HTTP
 and in the TUI. The web UI does not show it, and the server logs a warning

@@ -20,7 +20,7 @@ var ReservedRepoSegments = []string{"-", "blob", "commit", "log", "raw", "refs",
 // the top of the URL space, so only the first segment of a new repository
 // name may not be one: "login" and "login/x" are refused, "team/login" is
 // fine.
-var ReservedRootNames = []string{"login", "logout", "style.css"}
+var ReservedRootNames = []string{"apple-touch-icon.png", "favicon.ico", "favicon.svg", "login", "logout", "style.css"}
 
 // ErrReservedRepoName is returned for a new repository name the web UI
 // reserves.
