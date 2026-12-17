@@ -1,6 +1,13 @@
 package webhook
 
-import "time"
+import (
+	"fmt"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/google/go-querystring/query"
+)
 
 // EventPayload is a webhook event payload.
 type EventPayload interface {
@@ -92,4 +99,32 @@ type Commit struct {
 	Committer Author `json:"committer" url:"committer"`
 	// Timestamp is the commit timestamp.
 	Timestamp time.Time `json:"timestamp" url:"timestamp"`
+}
+
+// Commits is the list of commits of a push.
+type Commits []Commit
+
+// EncodeValues writes the commits of a form body. Each commit has its own
+// index, and its fields follow in brackets as for any nested value:
+// commits[0][id], commits[0][author][name], and so on.
+func (c Commits) EncodeValues(key string, v *url.Values) error {
+	for i, commit := range c {
+		fields, err := query.Values(commit)
+		if err != nil {
+			return err //nolint:wrapcheck
+		}
+		prefix := fmt.Sprintf("%s[%d]", key, i)
+		for name, vals := range fields {
+			// A nested field arrives as author[name].
+			first, rest, nested := strings.Cut(name, "[")
+			full := prefix + "[" + first + "]"
+			if nested {
+				full += "[" + rest
+			}
+			for _, val := range vals {
+				v.Add(full, val)
+			}
+		}
+	}
+	return nil
 }

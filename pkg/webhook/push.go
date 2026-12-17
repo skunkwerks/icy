@@ -23,7 +23,7 @@ type PushEvent struct {
 	// After is the current commit SHA.
 	After string `json:"after" url:"after"`
 	// Commits is the list of commits.
-	Commits []Commit `json:"commits" url:"commits"`
+	Commits Commits `json:"commits" url:"commits"`
 }
 
 // NewPushEvent sends a push event.

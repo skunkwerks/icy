@@ -1008,9 +1008,11 @@ A push that creates a branch sends both `branch_tag_create` and `push`.
 
 #### Payload
 
-The body is JSON by default. Use `--content-type form` to get it as
-`application/x-www-form-urlencoded` instead. Every event has `event`,
-`repository`, and `sender`. A push event adds these fields:
+The body is JSON by default. Use `--content-type form` to get the same
+fields as `application/x-www-form-urlencoded` instead. Nested fields then
+use brackets, as in `repository[name]` and `commits[0][author][email]`.
+Every event has `event`, `repository`, and `sender`. A push event adds these
+fields:
 
 - `ref` is the full name of the ref that moved, such as `refs/heads/main`.
 - `before` is the commit the ref pointed at before the push. It is all
