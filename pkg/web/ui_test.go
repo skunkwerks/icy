@@ -452,7 +452,7 @@ func TestSplitUIPath(t *testing.T) {
 // TestUIPagesAreReserved checks every page the web UI dispatches on is a
 // reserved segment, so no repository name can shadow it.
 func TestUIPagesAreReserved(t *testing.T) {
-	for _, p := range []string{"tree", "blob", "raw", "log", "commit", "refs"} {
+	for _, p := range []string{"tree", "blob", "raw", "log", "commit", "refs", "releases"} {
 		if _, ok := utils.ReservedSegment(p); !ok {
 			t.Errorf("%q is not reserved", p)
 		}
@@ -580,4 +580,44 @@ func TestUIGitShapedPathsStayWithGit(t *testing.T) {
 	w := f.get("/pub/blob/HEAD", nil)
 	is.True(w.Code != http.StatusOK)
 	is.True(!strings.Contains(w.Body.String(), "<html"))
+}
+
+// TestPushToCreateRefusesReleases checks push-to-create over HTTP cannot
+// make a repository whose name holds "releases" or starts with a server
+// page, and that a push to a release-shaped path creates nothing.
+func TestPushToCreateRefusesReleases(t *testing.T) {
+	is := is.New(t)
+	f := newUIFixture(t)
+	admin, err := f.be.CreateUser(f.ctx, "boss", proto.UserOptions{Admin: true})
+	is.NoErr(err)
+	token, err := f.be.CreateAccessToken(f.ctx, admin, "t", time.Now().Add(time.Hour))
+	is.NoErr(err)
+	auth := "Token " + token
+
+	for _, name := range []string{"releases", "Releases", "a/releases", "a/releases/b", "login", "LOGIN", "login/x", "favicon.ico"} {
+		for _, p := range []string{"/%s.git/info/refs?service=git-receive-pack", "/%s/info/refs?service=git-receive-pack"} {
+			w := f.do(http.MethodGet, fmt.Sprintf(p, name), nil, "Authorization", auth)
+			is.True(w.Code >= 400)
+		}
+		_, err := f.be.Repository(f.ctx, name)
+		is.True(err != nil)
+	}
+
+	// A push to a path shaped like a release URL never creates a
+	// repository, neither the part before "releases" nor the whole.
+	for _, p := range []string{
+		"/newrepo/releases/v1/info/refs?service=git-receive-pack",
+		"/newrepo/releases/info/refs?service=git-receive-pack",
+		"/newrepo.git/releases/v1/info/refs?service=git-receive-pack",
+	} {
+		w := f.do(http.MethodGet, p, nil, "Authorization", auth)
+		is.True(w.Code >= 400)
+	}
+	for _, name := range []string{"newrepo", "newrepo/releases", "newrepo/releases/v1"} {
+		_, err := f.be.Repository(f.ctx, name)
+		is.True(err != nil)
+	}
+	repos, err := f.be.Repositories(f.ctx)
+	is.NoErr(err)
+	is.Equal(len(repos), 4)
 }

@@ -222,3 +222,19 @@ func TestEnsureDefaultRepoCreateErrorSkipped(t *testing.T) {
 	is.NoErr(err)
 	is.Equal(len(repos), 0)
 }
+
+func TestEnsureDefaultRepoReservedNameSkipped(t *testing.T) {
+	for _, name := range []string{"releases", "a/releases", "releases.git", "login", "Logout/x"} {
+		t.Run(name, func(t *testing.T) {
+			is := is.New(t)
+			ctx, cfg, be := setupTestBackend(t)
+
+			cfg.DefaultRepo = name
+			ensureDefaultRepo(ctx, cfg, be, log.New(os.Stderr))
+
+			repos, err := be.Repositories(ctx)
+			is.NoErr(err)
+			is.Equal(len(repos), 0)
+		})
+	}
+}

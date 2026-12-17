@@ -97,6 +97,14 @@ stderr 'reserved'
 stderr 'reserved'
 ! git -C pub push ssh://localhost:$SSH_PORT/team/blob HEAD
 stderr 'reserved'
+! git -C pub push ssh://localhost:$SSH_PORT/team/releases HEAD
+stderr 'reserved'
+! git -C pub push ssh://localhost:$SSH_PORT/releases HEAD
+stderr 'reserved'
+! git -C pub push ssh://localhost:$SSH_PORT/login HEAD
+stderr 'reserved'
+! icy repo create releases
+stderr 'reserved'
 ! uicy repo create org/tree/x
 stderr 'reserved'
 icy repo create org/logs

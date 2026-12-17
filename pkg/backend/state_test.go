@@ -414,6 +414,23 @@ repos:
 	is.NoErr(err)
 	is.Equal(len(repos), 0)
 
+	for _, name := range []string{"releases", "a/releases", "a/releases/b", "login", "login/x", "style.css"} {
+		st := checkState(t, `
+users:
+  - name: alice
+    admin: true
+    public_keys: ["`+k+`"]
+repos:
+  - name: fine
+  - name: `+name+`
+`)
+		_, err := be.ApplyState(ctx, st)
+		is.True(errors.Is(err, utils.ErrReservedRepoName))
+	}
+	repos, err = be.Repositories(ctx)
+	is.NoErr(err)
+	is.Equal(len(repos), 0)
+
 	// A repository that already has a reserved segment keeps its name.
 	is.NoErr(be.db.TransactionContext(ctx, func(tx *db.Tx) error {
 		return be.store.CreateRepo(ctx, tx, "docs/log", 1, "", "", false, false, false)

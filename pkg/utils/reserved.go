@@ -14,7 +14,7 @@ import (
 // "-" names no page; it stays refused as it always was. The rest are the
 // repository pages. Every word added here can break a name that is valid
 // today, so keep the list short.
-var ReservedRepoSegments = []string{"-", "blob", "commit", "log", "raw", "refs", "tree"}
+var ReservedRepoSegments = []string{"-", "blob", "commit", "log", "raw", "refs", "releases", "tree"}
 
 // ReservedRootNames are the server's own pages, such as /login. They sit at
 // the top of the URL space, so only the first segment of a new repository

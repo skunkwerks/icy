@@ -1294,10 +1294,11 @@ needs no JavaScript and follows the browser's light or dark theme.
 
 ### Reserved names
 
-The words `tree`, `blob`, `raw`, `log`, `commit`, `refs` and `-` cannot be a
-segment of a new repository name, in any letter case. So `org/tree` and
-`docs/Log` are refused, but `org/trees` and `changelog` are fine. This is what
-lets a URL say where the repository name ends.
+The words `tree`, `blob`, `raw`, `log`, `commit`, `refs`, `releases` and `-`
+cannot be a segment of a new repository name, in any letter case. So
+`org/tree`, `docs/Log` and `team/releases` are refused, but `org/trees`,
+`changelog` and `my-releases` are fine. This is what lets a URL say where the
+repository name ends.
 
 The names `login`, `logout`, `style.css`, `favicon.ico`, `favicon.svg` and
 `apple-touch-icon.png` cannot be the first segment of a new repository name,
