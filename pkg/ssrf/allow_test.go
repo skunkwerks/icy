@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -187,5 +188,72 @@ func TestSecureClientWithAllowlistDials(t *testing.T) {
 		if !errors.Is(err, ErrPrivateIP) {
 			t.Errorf("dial %s = %v, want ErrPrivateIP", addr, err)
 		}
+	}
+}
+
+// TestAllowlistOnlyClient checks the client that may send a secret over
+// plain http. It dials only addresses in the allowlist, refuses every other
+// one before it dials, public or not, and never reuses a connection.
+func TestAllowlistOnlyClient(t *testing.T) {
+	var conns atomic.Int32
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			conns.Add(1)
+		}
+	}
+	srv.Start()
+	t.Cleanup(srv.Close)
+
+	get := func(client *http.Client, url string) error {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := client.Do(req)
+		if resp != nil {
+			resp.Body.Close() //nolint:errcheck
+		}
+		return err
+	}
+
+	loopback, err := ParseAllowedNetworks([]string{"127.0.0.1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := NewAllowlistOnlyClient(loopback)
+	for range 2 {
+		if err := get(client, srv.URL); err != nil {
+			t.Fatalf("allowed address refused: %v", err)
+		}
+	}
+	if got := conns.Load(); got != 2 {
+		t.Errorf("2 requests used %d connections, want a new one each time", got)
+	}
+
+	elsewhere, err := ParseAllowedNetworks([]string{"10.0.0.0/8"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{
+		srv.URL,             // a private address outside the list
+		"http://1.1.1.1:9/", // a public address outside the list
+		"http://[2606:4700:4700::1111]:9/",
+	} {
+		if err := get(NewAllowlistOnlyClient(elsewhere), target); !errors.Is(err, ErrNotAllowed) {
+			t.Errorf("GET %s = %v, want ErrNotAllowed", target, err)
+		}
+	}
+	if got := conns.Load(); got != 2 {
+		t.Errorf("a refused request reached the server: %d connections", got)
+	}
+
+	// An empty list allows nothing.
+	if err := get(NewAllowlistOnlyClient(nil), srv.URL); !errors.Is(err, ErrNotAllowed) {
+		t.Errorf("empty allowlist: GET = %v, want ErrNotAllowed", err)
 	}
 }

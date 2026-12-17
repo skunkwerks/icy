@@ -150,6 +150,45 @@ func TestRefusalRetriedWithoutBearerToken(t *testing.T) {
 	}
 }
 
+// TestBearerPlainHTTPCheckedWhenSent checks that a token is not sent in
+// clear text to an address outside webhook.allowed_networks, even when the
+// ordinary client would reach it. That is the case of a host name that
+// resolved to an allowed address when the token was set, and resolves to a
+// public one now.
+func TestBearerPlainHTTPCheckedWhenSent(t *testing.T) {
+	e := newQueueEnv(t)
+	rcv := newReceiver(t)
+	hook := e.addWebhook(rcv.URL, "", EventPush)
+	e.setBearer(hook, "tok")
+
+	// The receiver's address is no longer in the allowlist. The plain
+	// client stands in for one that reaches a public address.
+	e.cfg.Webhook.AllowedNetworks = []string{"10.0.0.0/8"}
+	if err := e.cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	w := e.worker()
+	w.client = &http.Client{}
+
+	e.push()
+	w.ProcessDue(e.ctx)
+	if rcv.count() != 0 {
+		t.Fatalf("the token was sent in clear text: Authorization %q", rcv.requests[0].Header.Get("Authorization"))
+	}
+	ds := e.delivered(hook)
+	if len(ds) != 1 || ds[0].RequestError.String != ErrBearerNeedsHTTPS.Error() {
+		t.Fatalf("recorded %+v, want one attempt refused with %q", ds, ErrBearerNeedsHTTPS)
+	}
+
+	// Without a token the same URL is an ordinary delivery.
+	e.setBearer(hook, "")
+	e.advance(time.Hour)
+	w.ProcessDue(e.ctx)
+	if rcv.count() != 1 || rcv.requests[0].Header.Get("Authorization") != "" {
+		t.Errorf("receiver got %d requests, want 1 with no Authorization header", rcv.count())
+	}
+}
+
 func TestBearerNotForwardedOnRedirect(t *testing.T) {
 	e := newQueueEnv(t)
 	target := newReceiver(t)

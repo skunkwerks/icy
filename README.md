@@ -1208,6 +1208,9 @@ ssh -p 23231 localhost repo webhook update icy 1 --no-bearer
 A webhook with a token must use `https`. The only exception is a URL
 whose address is in `webhook.allowed_networks`, such as a CI server on
 your LAN. Icy checks this when the token is set and when the URL changes.
+For a plain `http` URL it checks the address again each time it sends. A
+host name that later resolves to another address does not get the token,
+and the delivery fails.
 Icy never follows redirects, so a token is never sent anywhere but the
 URL you gave.
 

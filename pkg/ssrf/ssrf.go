@@ -20,6 +20,9 @@ var (
 	ErrInvalidScheme = errors.New("URL must use http or https scheme")
 	// ErrInvalidURL is returned when a URL is invalid.
 	ErrInvalidURL = errors.New("invalid URL")
+	// ErrNotAllowed is returned when a client that dials only allowed
+	// addresses is asked for another one.
+	ErrNotAllowed = errors.New("address is not in the allowed networks")
 )
 
 // NewSecureClient returns an HTTP client with SSRF protection.
@@ -37,6 +40,33 @@ func NewSecureClient() *http.Client {
 // check is made on the address that is dialled, after any name lookup, so
 // the allowlist cannot be widened through DNS.
 func NewSecureClientWithAllowlist(allow AllowedNetworks) *http.Client {
+	return newClient(func(ip net.IP) error {
+		if allow.blocked(ip) {
+			return ErrPrivateIP
+		}
+		return nil
+	}, false)
+}
+
+// NewAllowlistOnlyClient returns a client that dials only addresses in
+// allow, and refuses every other one with ErrNotAllowed, public addresses
+// included. It is for a request that sends a secret over plain http: the
+// address is checked each time, after any name lookup, so a name that now
+// resolves somewhere else does not get the secret. It makes a new
+// connection for each request, so one that an earlier request made to
+// another address is never used.
+func NewAllowlistOnlyClient(allow AllowedNetworks) *http.Client {
+	return newClient(func(ip net.IP) error {
+		if !allow.Contains(ip) {
+			return ErrNotAllowed
+		}
+		return nil
+	}, true)
+}
+
+// newClient returns a client that asks check about each address before it
+// dials it. It follows no redirects.
+func newClient(check func(net.IP) error, noReuse bool) *http.Client {
 	return &http.Client{
 		Timeout: 30 * time.Second,
 		Transport: &http.Transport{
@@ -60,8 +90,8 @@ func NewSecureClientWithAllowlist(allow AllowedNetworks) *http.Client {
 					}
 					ip = ips[0] // Use the first resolved IP address
 				}
-				if allow.blocked(ip) {
-					return nil, fmt.Errorf("%w", ErrPrivateIP)
+				if err := check(ip); err != nil {
+					return nil, fmt.Errorf("%w", err)
 				}
 
 				dialer := &net.Dialer{
@@ -74,6 +104,7 @@ func NewSecureClientWithAllowlist(allow AllowedNetworks) *http.Client {
 				// a different (private) IP.
 				return dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
 			},
+			DisableKeepAlives:     noReuse,
 			MaxIdleConns:          100,
 			IdleConnTimeout:       90 * time.Second,
 			TLSHandshakeTimeout:   10 * time.Second,

@@ -72,8 +72,11 @@ type Worker struct {
 	db     *db.DB
 	store  store.Store
 	client *http.Client
-	logger *log.Logger
-	policy RetryPolicy
+	// plainBearer sends the deliveries that have a bearer token and a
+	// plain http URL. It dials only addresses in webhook.allowed_networks.
+	plainBearer *http.Client
+	logger      *log.Logger
+	policy      RetryPolicy
 	// keyPath is the secrets key file that opens bearer tokens. It is read
 	// on each attempt that needs it, so a restored or rotated key takes
 	// effect without a restart.
@@ -94,8 +97,10 @@ func NewWorker(ctx context.Context) *Worker {
 	cfg := config.FromContext(ctx)
 	policy := RetryPolicy{MaxAttempts: 5, Backoff: 2 * time.Minute}
 	client := secureHTTPClient
+	var allowlist ssrf.AllowedNetworks
 	keyPath := ""
 	if cfg != nil {
+		allowlist = cfg.Webhook.Allowlist()
 		keyPath = secrets.KeyPath(cfg.DataPath)
 		if cfg.Webhook.MaxAttempts > 0 {
 			policy.MaxAttempts = cfg.Webhook.MaxAttempts
@@ -103,22 +108,23 @@ func NewWorker(ctx context.Context) *Worker {
 		if cfg.Webhook.RetryBackoff > 0 {
 			policy.Backoff = cfg.Webhook.RetryBackoff
 		}
-		if allow := cfg.Webhook.Allowlist(); len(allow) > 0 {
-			client = ssrf.NewSecureClientWithAllowlist(allow)
+		if len(allowlist) > 0 {
+			client = ssrf.NewSecureClientWithAllowlist(allowlist)
 		}
 	}
 
 	return &Worker{
-		db:      db.FromContext(ctx),
-		store:   store.FromContext(ctx),
-		client:  client,
-		logger:  log.FromContext(ctx).WithPrefix("webhook"),
-		policy:  policy,
-		keyPath: keyPath,
-		poll:    defaultPollInterval,
-		lease:   defaultLease,
-		now:     time.Now,
-		sem:     make(chan struct{}, defaultConcurrency),
+		db:          db.FromContext(ctx),
+		store:       store.FromContext(ctx),
+		client:      client,
+		plainBearer: ssrf.NewAllowlistOnlyClient(allowlist),
+		logger:      log.FromContext(ctx).WithPrefix("webhook"),
+		policy:      policy,
+		keyPath:     keyPath,
+		poll:        defaultPollInterval,
+		lease:       defaultLease,
+		now:         time.Now,
+		sem:         make(chan struct{}, defaultConcurrency),
 	}
 }
 
@@ -309,8 +315,20 @@ func (w *Worker) send(ctx context.Context, item models.QueuedWebhookDelivery) (r
 	}
 	req.Header = headers
 
-	res, err := w.client.Do(req)
+	// A token on a plain http URL goes out in clear text. That is only
+	// allowed to an address in webhook.allowed_networks, and the host name
+	// may not resolve to the address it had when the token was set. So the
+	// address is checked again here, each time.
+	client := w.client
+	if item.BearerToken != "" && req.URL.Scheme != "https" {
+		client = w.plainBearer
+	}
+
+	res, err := client.Do(req)
 	if err != nil {
+		if errors.Is(err, ssrf.ErrNotAllowed) {
+			return rec, ErrBearerNeedsHTTPS
+		}
 		return rec, err //nolint:wrapcheck
 	}
 	defer res.Body.Close() //nolint:errcheck
