@@ -219,14 +219,18 @@ func (b *Backend) UpdateWebhook(ctx context.Context, repo proto.Repository, id i
 	dbx := db.FromContext(ctx)
 	datastore := store.FromContext(ctx)
 
-	// Validate webhook URL to prevent SSRF attacks
-	if err := webhook.ValidateWebhookURLWithAllowlist(url, b.webhookAllowlist()); err != nil {
-		return err
-	}
-
 	current, err := datastore.GetWebhookByID(ctx, dbx, repo.ID(), id)
 	if err != nil {
 		return db.WrapError(err)
+	}
+
+	// Check a new URL to prevent SSRF attacks. A URL that stays the same
+	// is not checked again, so a webhook whose host has gone can still be
+	// switched off. Every delivery checks the address it dials anyway.
+	if url != current.URL {
+		if err := webhook.ValidateWebhookURLWithAllowlist(url, b.webhookAllowlist()); err != nil {
+			return err
+		}
 	}
 
 	format := opts.Format

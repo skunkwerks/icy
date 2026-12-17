@@ -81,3 +81,44 @@ func TestWebhookAllowedNetworks(t *testing.T) {
 		t.Errorf("create without allowlist = %v, want ErrPrivateIP", err)
 	}
 }
+
+// TestWebhookUpdateKeepsUnreachableURL checks that a webhook whose URL no
+// longer passes the checks can still be changed in other ways, such as
+// switched off. The URL is only checked when it changes.
+func TestWebhookUpdateKeepsUnreachableURL(t *testing.T) {
+	is := is.New(t)
+	be, cfg := newTestBackend(t)
+	cfg.Webhook.AllowedNetworks = []string{"10.1.0.0/16"}
+	is.NoErr(cfg.Validate())
+
+	ctx := context.Background()
+	ctx = config.WithContext(ctx, cfg)
+	ctx = db.WithContext(ctx, be.db)
+	ctx = store.WithContext(ctx, be.store)
+	admin, err := be.User(ctx, "admin")
+	is.NoErr(err)
+	ctx = proto.WithUserContext(ctx, admin)
+
+	repo, err := be.CreateRepository(ctx, "repo", nil, proto.RepositoryOptions{})
+	is.NoErr(err)
+	const url = "http://10.1.2.3:8080/hook"
+	is.NoErr(be.CreateWebhook(ctx, repo, url, webhook.ContentTypeJSON, "", []webhook.Event{webhook.EventPush}, true, WebhookOptions{}))
+	hooks, err := be.ListWebhooks(ctx, repo)
+	is.NoErr(err)
+	id := hooks[0].ID
+
+	// The address is taken off the allowlist. It stands in for a host
+	// name that no longer resolves.
+	cfg.Webhook.AllowedNetworks = nil
+	is.NoErr(cfg.Validate())
+
+	// Switching it off with the same URL works.
+	is.NoErr(be.UpdateWebhook(ctx, repo, id, url, webhook.ContentTypeJSON, "", []webhook.Event{webhook.EventPush}, false, WebhookOptions{}))
+	got, err := be.Webhook(ctx, repo, id)
+	is.NoErr(err)
+	is.Equal(got.Active, false)
+
+	// Moving it to another refused address does not.
+	err = be.UpdateWebhook(ctx, repo, id, "http://10.1.2.4/hook", webhook.ContentTypeJSON, "", []webhook.Event{webhook.EventPush}, false, WebhookOptions{})
+	is.True(errors.Is(err, ssrf.ErrPrivateIP))
+}
