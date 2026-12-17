@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -233,4 +234,46 @@ func TestBearerTokenDoesNotRevealPrivateRepositories(t *testing.T) {
 	// The audience is matched against the sanitized name, which is what
 	// `icy jwt` mints, so a ".git" suffix in the token does not match.
 	is.Equal(f.do(http.MethodGet, fmt.Sprintf(path, "secret"), mint("secret.git")).Code, http.StatusForbidden)
+}
+
+// TestReleaseDoesNotRevealPrivateRepositories checks every release URL and
+// method answers a private repository exactly like a missing one, for
+// anonymous callers and for a signed-in stranger. The private repository
+// has a release file v1/f.txt, so a handler that looked inside before
+// checking access would answer differently.
+func TestReleaseDoesNotRevealPrivateRepositories(t *testing.T) {
+	f := newReleaseFixture(t)
+	stranger := "Token " + f.token(t, f.stranger)
+	callers := map[string]func(repo string) string{
+		"anonymous":    func(string) string { return "" },
+		"stranger":     func(string) string { return stranger },
+		"stranger jwt": func(repo string) string { return "Bearer " + mintJWT(f.ctx, t, f.stranger, repo) },
+		"bad password": func(string) string { return basicAuth("stranger", "nope") },
+		"bad token":    func(string) string { return "Token icy_nope" },
+	}
+	paths := []string{
+		"/%s/releases",
+		"/%s/releases/",
+		"/%s/releases/v1/f.txt",
+		"/%s/releases/v1/nosuchfile",
+		"/%s/releases/nosuchtag/f.txt",
+		"/%s/releases/main/f.txt",
+		"/%s/releases/v1/HEAD",
+		"/%s/releases/v1/info/refs",
+	}
+	for who, auth := range callers {
+		for _, p := range paths {
+			for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPut, http.MethodDelete, http.MethodPost} {
+				t.Run(fmt.Sprintf("%s %s %s", who, method, p), func(t *testing.T) {
+					is := is.New(t)
+					private := uiAnswerOf(f.send(method, fmt.Sprintf(p, "secret"), strings.NewReader("x"), nil, "Authorization", auth("secret")))
+					missing := uiAnswerOf(f.send(method, fmt.Sprintf(p, "ghost"), strings.NewReader("x"), nil, "Authorization", auth("ghost")))
+					is.Equal(private, missing)
+					is.True(private.code >= 400)
+					is.True(!strings.Contains(private.body, "no such"))
+				})
+			}
+		}
+	}
+	is.New(t).Equal(len(f.assets(t, "secret")), 1)
 }

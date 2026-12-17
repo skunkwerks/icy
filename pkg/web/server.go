@@ -8,6 +8,7 @@ import (
 	"github.com/gorilla/handlers"
 	"github.com/gorilla/mux"
 	"github.com/skunkwerks/icy/pkg/config"
+	"github.com/skunkwerks/icy/pkg/proto"
 )
 
 // NewRouter returns a new HTTP router.
@@ -20,12 +21,27 @@ func NewRouter(ctx context.Context) http.Handler {
 	// Health routes
 	HealthController(ctx, router)
 
+	// The web UI is built first so release downloads can use its session.
+	var ui *webUI
+	var sessionUser func(*http.Request) proto.User
+	if cfg.Web.Enabled {
+		ui = newWebUI()
+		sessionUser = func(r *http.Request) proto.User {
+			user, _ := ui.session(r)
+			return user
+		}
+	}
+
+	// Release files come before git, whose greedy routes would take a
+	// file named HEAD or a tag ending in "info".
+	ReleaseController(ctx, router, sessionUser)
+
 	// Git routes
 	GitController(ctx, router)
 
 	// The web UI takes what the git, LFS and go-get routes leave.
-	if cfg.Web.Enabled {
-		newWebUI().register(router)
+	if ui != nil {
+		ui.register(router)
 	}
 
 	router.PathPrefix("/").HandlerFunc(renderNotFound)
