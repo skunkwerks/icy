@@ -371,9 +371,10 @@ func (d *Backend) DeleteRepository(ctx context.Context, name string) error {
 	name = utils.SanitizeRepo(name)
 	rp := d.repoPath(name)
 
-	// Build the webhook event before deleting so it can be sent after. A
-	// repository whose directory is gone has no event, but its database row
-	// still has to go.
+	// Build the webhook event before deleting. A repository whose
+	// directory is gone has no event, but its database row still has to
+	// go. With foreign keys on, which is the default, the webhooks of the
+	// repository are removed with it, so this event reaches none of them.
 	var wh *webhook.RepositoryEvent
 	r, err := d.Repository(ctx, name)
 	switch {

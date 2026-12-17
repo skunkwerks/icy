@@ -1001,10 +1001,19 @@ Pass one or more of these to `-e`:
 | `branch_tag_create`            | a branch or tag is created                      |
 | `branch_tag_delete`            | a branch or tag is deleted                      |
 | `collaborator`                 | a collaborator is added or removed              |
-| `repository`                   | the repository is created, deleted, or renamed  |
+| `repository`                   | the repository is renamed, or its default branch is changed |
 | `repository_visibility_change` | the repository is made private or public        |
 
 A push that creates a branch sends both `branch_tag_create` and `push`.
+
+Some changes send nothing:
+
+- Creating a repository. It has no webhooks yet.
+- Deleting a repository. Its webhooks are removed with it.
+- A push from someone who is not a registered user, such as an anonymous
+  push when `anon-access` allows writing.
+- A mirror sync.
+- A change that comes from the `users` and `repos` keys of `config.yaml`.
 
 #### Payload
 
