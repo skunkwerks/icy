@@ -536,10 +536,13 @@ func cmdWaitDelivery(key ssh.Signer) func(ts *testscript.TestScript, neg bool, a
 		re, err := regexp.Compile(args[2])
 		ts.Check(err)
 
-		var out bytes.Buffer
+		// stdout and stderr are copied by separate goroutines, so they
+		// need separate buffers. They are joined once Run has returned.
+		var out, errOut bytes.Buffer
 		deadline := time.Now().Add(30 * time.Second)
 		for {
 			out.Reset()
+			errOut.Reset()
 			cli, err := ssh.Dial(
 				"tcp",
 				net.JoinHostPort("localhost", ts.Getenv("SSH_PORT")),
@@ -553,10 +556,11 @@ func cmdWaitDelivery(key ssh.Signer) func(ts *testscript.TestScript, neg bool, a
 			sess, err := cli.NewSession()
 			ts.Check(err)
 			sess.Stdout = &out
-			sess.Stderr = &out
+			sess.Stderr = &errOut
 			runErr := sess.Run(fmt.Sprintf("repo webhook deliveries list %s %s", args[0], args[1]))
-			sess.Close() //nolint:errcheck
-			cli.Close()  //nolint:errcheck
+			out.Write(errOut.Bytes()) //nolint:errcheck
+			sess.Close()              //nolint:errcheck
+			cli.Close()               //nolint:errcheck
 
 			if runErr == nil && re.Match(out.Bytes()) {
 				ts.Stdout().Write(out.Bytes()) //nolint:errcheck
