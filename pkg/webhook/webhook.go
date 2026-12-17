@@ -84,7 +84,7 @@ func enqueue(ctx context.Context, h db.Handler, datastore store.Store, id uuid.U
 
 // renderFor renders the body of one delivery for a webhook. It reports
 // false when the webhook's format has nothing to send for this event, such
-// as a tag push to a buildkite webhook.
+// as a deleted branch for a buildkite webhook.
 func renderFor(w models.Webhook, id uuid.UUID, payload EventPayload) (string, ContentType, bool, error) {
 	contentType := ContentType(w.ContentType) //nolint:gosec
 	switch FormatOf(w.Format) {

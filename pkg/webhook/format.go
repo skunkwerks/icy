@@ -17,7 +17,7 @@ const (
 	// and event fields.
 	FormatIcy Format = "icy"
 	// FormatBuildkite is the body of a Buildkite "create a build" request.
-	// It is sent for pushes to branches only.
+	// It is sent for a push to a branch or to a tag, see buildkiteBody.
 	FormatBuildkite Format = "buildkite"
 )
 
