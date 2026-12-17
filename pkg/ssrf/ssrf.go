@@ -213,7 +213,10 @@ func ValidateURLWithAllowlist(rawURL string, allow AllowedNetworks) error {
 		return fmt.Errorf("%w: missing hostname", ErrInvalidURL)
 	}
 
-	if isLocalhost(hostname) {
+	// A localhost name stands for the loopback addresses. It is refused
+	// unless one of them is in the allowlist, as the address itself is.
+	// The addresses it resolves to are still checked below.
+	if isLocalhost(hostname) && !allow.Contains(net.IPv4(127, 0, 0, 1)) && !allow.Contains(net.IPv6loopback) {
 		return ErrPrivateIP
 	}
 

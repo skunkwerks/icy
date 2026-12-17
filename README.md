@@ -1192,9 +1192,9 @@ Hostnames are not accepted in the list. A webhook URL may still use a
 hostname, but only if every address it resolves to is public or in the
 list. Icy connects to the address that it checked, so a DNS change after
 the check cannot send the request somewhere else. Names such as
-`localhost` are always refused, so write `http://127.0.0.1:8080/` if the
-receiver is on the same host. Keep the list as small as you can. Every
-repo admin can send requests to anything in it.
+`localhost` follow the same rule as the loopback addresses: they are
+refused unless `127.0.0.1` or `::1` is in the list. Keep the list as small
+as you can. Every repo admin can send requests to anything in it.
 
 #### Bearer tokens
 

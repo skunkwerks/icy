@@ -257,3 +257,28 @@ func TestAllowlistOnlyClient(t *testing.T) {
 		t.Errorf("empty allowlist: GET = %v, want ErrNotAllowed", err)
 	}
 }
+
+// TestValidateURLLocalhostWithAllowlist checks that the name localhost
+// follows the same rule as the address it stands for: refused, unless the
+// loopback addresses are in the allowlist.
+func TestValidateURLLocalhostWithAllowlist(t *testing.T) {
+	loopback, err := ParseAllowedNetworks([]string{"127.0.0.0/8", "::1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateURLWithAllowlist("http://localhost:8080/hook", loopback); err != nil {
+		t.Errorf("localhost with loopback allowed = %v, want nil", err)
+	}
+
+	elsewhere, err := ParseAllowedNetworks([]string{"10.0.0.0/8"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, allow := range map[string]AllowedNetworks{"no allowlist": nil, "another network": elsewhere} {
+		for _, url := range []string{"http://localhost/hook", "http://LOCALHOST/hook", "http://x.localhost/hook"} {
+			if err := ValidateURLWithAllowlist(url, allow); !errors.Is(err, ErrPrivateIP) {
+				t.Errorf("%s: %s = %v, want ErrPrivateIP", name, url, err)
+			}
+		}
+	}
+}
