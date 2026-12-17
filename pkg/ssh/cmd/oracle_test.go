@@ -53,6 +53,10 @@ var repoScopedCommands = [][]string{
 	{"webhook", "deliveries", "list", "REPO", "1"},
 	{"webhook", "deliveries", "redeliver", "REPO", "1", "1"},
 	{"webhook", "deliveries", "get", "REPO", "1", "1"},
+	{"release", "list", "REPO"},
+	{"release", "list", "REPO", "v1"},
+	{"release", "delete", "REPO", "v1"},
+	{"release", "delete", "REPO", "v1", "f.txt"},
 }
 
 func withRepoName(args []string, name string) []string {

@@ -9,6 +9,14 @@ ensureserverrunning SSH_PORT
 icy --help
 cmpenv stdout help.txt
 
+# the release commands are listed under repo
+icy repo --help
+stdout 'release +Manage release files'
+icy repo release --help
+stdout 'delete +Delete a release file, or every file of a release'
+stdout 'list +List release files'
+stdout 'releases/TAG/FILE'
+
 # stop the server
 [windows] stopserver
 [windows] ! stderr .
