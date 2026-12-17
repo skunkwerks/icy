@@ -79,6 +79,24 @@ func hasColumn(t *testing.T, dbx *db.DB, table, column string) bool {
 	return slices.Contains(cols, column)
 }
 
+// rollbackTo rolls migrations back one at a time until version is the
+// newest one applied.
+func rollbackTo(ctx context.Context, t *testing.T, dbx *db.DB, version int) {
+	t.Helper()
+	for {
+		var v int
+		if err := dbx.GetContext(ctx, &v, "SELECT COALESCE(MAX(version), 0) FROM migrations"); err != nil {
+			t.Fatal(err)
+		}
+		if v <= version {
+			return
+		}
+		if err := Rollback(ctx, dbx); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestWebhookBearerMigration(t *testing.T) {
 	ctx := config.WithContext(context.TODO(), config.DefaultConfig())
 	dbx := openTestDB(ctx, t)
@@ -107,9 +125,7 @@ func TestWebhookBearerMigration(t *testing.T) {
 	}
 
 	// Rolling back drops both columns and keeps the webhook.
-	if err := Rollback(ctx, dbx); err != nil {
-		t.Fatal(err)
-	}
+	rollbackTo(ctx, t, dbx, webhookBearerVersion-1)
 	for _, col := range []string{"bearer_token", "format"} {
 		if hasColumn(t, dbx, "webhooks", col) {
 			t.Errorf("column %s still there after rollback", col)
@@ -126,5 +142,35 @@ func TestWebhookBearerMigration(t *testing.T) {
 	}
 	if !hasColumn(t, dbx, "webhooks", "bearer_token") || !hasColumn(t, dbx, "webhooks", "format") {
 		t.Error("columns missing after migrating again")
+	}
+}
+
+func TestReleaseAssetsMigration(t *testing.T) {
+	ctx := config.WithContext(context.TODO(), config.DefaultConfig())
+	dbx := openTestDB(ctx, t)
+	if err := Migrate(ctx, dbx); err != nil {
+		t.Fatal(err)
+	}
+	for _, col := range []string{"id", "repo_id", "user_id", "tag", "name", "size", "sha256", "created_at"} {
+		if !hasColumn(t, dbx, "release_assets", col) {
+			t.Errorf("release_assets has no column %s", col)
+		}
+	}
+
+	// Rolling back drops the table and leaves the rest.
+	rollbackTo(ctx, t, dbx, releaseAssetsVersion-1)
+	if _, err := dbx.Queryx("SELECT * FROM release_assets LIMIT 0"); err == nil {
+		t.Error("release_assets still there after rollback")
+	}
+	if !hasColumn(t, dbx, "webhooks", "bearer_token") {
+		t.Error("rollback of release_assets went too far")
+	}
+
+	// And it can be applied again.
+	if err := Migrate(ctx, dbx); err != nil {
+		t.Fatal(err)
+	}
+	if !hasColumn(t, dbx, "release_assets", "sha256") {
+		t.Error("release_assets missing after migrating again")
 	}
 }
