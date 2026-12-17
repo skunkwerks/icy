@@ -15,8 +15,8 @@ import (
 	"github.com/skunkwerks/icy/pkg/webhook"
 )
 
-// TestSecretsKeyLifecycle covers making the key on first start, refusing to
-// replace a lost key that tokens depend on, and rotating it.
+// TestSecretsKeyLifecycle covers making the key on first start, rotating it,
+// and not replacing a lost key that tokens depend on.
 func TestSecretsKeyLifecycle(t *testing.T) {
 	is := is.New(t)
 	be, cfg := newTestBackend(t)
@@ -59,10 +59,44 @@ func TestSecretsKeyLifecycle(t *testing.T) {
 	_, err = os.Stat(path + ".new")
 	is.True(errors.Is(err, os.ErrNotExist))
 
-	// A lost key is not silently replaced while tokens need it.
+	// A lost key is not silently replaced while tokens need it. The server
+	// still starts, since only those webhooks are affected.
 	is.NoErr(os.Remove(path))
-	err = be.EnsureSecretsKey(ctx)
-	is.True(errors.Is(err, secrets.ErrNoKey))
+	is.NoErr(be.EnsureSecretsKey(ctx))
 	_, err = os.Stat(path)
 	is.True(errors.Is(err, os.ErrNotExist))
+
+	// Once the tokens are cleared, the next start makes a new key.
+	none := ""
+	is.NoErr(be.UpdateWebhook(ctx, repo, hooks[0].ID, "https://1.1.1.1/hook", webhook.ContentTypeJSON, "",
+		[]webhook.Event{webhook.EventPush}, true, WebhookOptions{BearerToken: &none}))
+	is.NoErr(be.EnsureSecretsKey(ctx))
+	_, err = secrets.LoadKey(path)
+	is.NoErr(err)
+}
+
+// TestSecretsKeyDamaged checks that a key file of the wrong size does not
+// stop the server. The file is left alone, and no token can be stored until
+// it is put right.
+func TestSecretsKeyDamaged(t *testing.T) {
+	is := is.New(t)
+	be, cfg := newTestBackend(t)
+	ctx := context.Background()
+	ctx = config.WithContext(ctx, cfg)
+	ctx = db.WithContext(ctx, be.db)
+	ctx = store.WithContext(ctx, be.store)
+	path := secrets.KeyPath(cfg.DataPath)
+	is.NoErr(os.WriteFile(path, []byte("short"), 0o600))
+
+	is.NoErr(be.EnsureSecretsKey(ctx))
+	got, err := os.ReadFile(path)
+	is.NoErr(err)
+	is.Equal(string(got), "short")
+
+	repo, err := be.CreateRepository(ctx, "repo", nil, proto.RepositoryOptions{})
+	is.NoErr(err)
+	token := "tok"
+	err = be.CreateWebhook(ctx, repo, "https://1.1.1.1/hook", webhook.ContentTypeJSON, "",
+		[]webhook.Event{webhook.EventPush}, true, WebhookOptions{BearerToken: &token})
+	is.True(err != nil)
 }

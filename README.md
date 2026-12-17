@@ -1221,9 +1221,11 @@ starts, with mode `0600`. The key is never stored in the database, so a
 copy of the database alone does not reveal the tokens.
 
 Back up `secrets.key` together with the database. If you restore the
-database without it, Icy will not start while webhooks have tokens. It
-also never sends a webhook without its token. Restore the key, or clear
-the tokens with `--no-bearer` and set them again.
+database without it, Icy still starts, and logs an error. It does not make
+a new key while webhooks have tokens, and it never sends a webhook without
+its token, so those deliveries fail. Restore the key. Or clear each token
+with `--no-bearer`, restart Icy so that it makes a new key, and set the
+tokens again.
 
 To change the key, stop Icy and run:
 

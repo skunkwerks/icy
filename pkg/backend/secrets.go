@@ -17,9 +17,13 @@ func (b *Backend) secretsKeyPath() string {
 }
 
 // EnsureSecretsKey creates the secrets key file in the data directory if it
-// does not exist. It refuses to create one while webhooks hold tokens sealed
+// does not exist. It does not create one while webhooks have tokens sealed
 // with a key that has gone missing, since a new key could never open them.
-// It logs a warning for tokens that the key on disk cannot open.
+//
+// A missing or damaged key never stops the server. It only affects webhooks
+// with bearer tokens: their deliveries fail, and nothing is sent without
+// its token. The problem is logged with what to do about it, and the
+// commands that clear a token need the server to be running.
 func (b *Backend) EnsureSecretsKey(ctx context.Context) error {
 	path := b.secretsKeyPath()
 	hooks, err := b.store.ListWebhooksWithBearerToken(ctx, b.db)
@@ -30,7 +34,11 @@ func (b *Backend) EnsureSecretsKey(ctx context.Context) error {
 	key, err := secrets.LoadKey(path)
 	switch {
 	case errors.Is(err, secrets.ErrNoKey) && len(hooks) > 0:
-		return fmt.Errorf("%w, but %d webhooks have bearer tokens sealed with it: restore the key file from a backup, or clear the tokens", err, len(hooks))
+		b.logger.Error("the secrets key file is missing and webhooks have bearer tokens sealed with it. "+
+			"Their deliveries fail until the key file is restored from a backup. "+
+			"Or clear each token with `repo webhook update --no-bearer`, restart, and set the tokens again",
+			"path", path, "webhooks", len(hooks))
+		return nil
 	case errors.Is(err, secrets.ErrNoKey):
 		if _, created, err := secrets.LoadOrCreateKey(path); err != nil {
 			return err //nolint:wrapcheck
@@ -39,7 +47,9 @@ func (b *Backend) EnsureSecretsKey(ctx context.Context) error {
 		}
 		return nil
 	case err != nil:
-		return err //nolint:wrapcheck
+		b.logger.Error("the secrets key file cannot be used. No bearer token can be stored or sent until it is put right",
+			"path", path, "webhooks", len(hooks), "err", err)
+		return nil
 	}
 
 	for _, h := range hooks {
