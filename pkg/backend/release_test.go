@@ -5,12 +5,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -566,6 +568,59 @@ func TestReleaseRepoRenameAndDelete(t *testing.T) {
 	_, err = os.Stat(dir)
 	is.True(errors.Is(err, os.ErrNotExist))
 	is.Equal(f.rowCount(t), 0)
+}
+
+// TestReleaseStateRemoval checks that a repository the state file no
+// longer lists takes its release files into the archive. The rows are gone
+// by then, so a manifest says which tag and name each file had.
+func TestReleaseStateRemoval(t *testing.T) {
+	is := is.New(t)
+	f := newReleaseFixture(t)
+	a, err := f.upload("v1", "f.txt", "hello", "")
+	is.NoErr(err)
+	b, err := f.upload("release/1.0", "g.bin", "world!", "")
+	is.NoErr(err)
+	live := f.be.releaseDir(f.repo.ID())
+
+	st := checkState(t, `
+users:
+  - name: ada
+    admin: true
+    public_keys: ["`+stateKey(t, 1)+`"]
+repos: []
+`)
+	_, err = f.be.ApplyState(f.ctx, st)
+	is.NoErr(err)
+
+	_, err = os.Stat(live)
+	is.True(errors.Is(err, os.ErrNotExist))
+
+	dirs, err := filepath.Glob(filepath.Join(f.cfg.DataPath, "repos-removed", "*", "app.releases"))
+	is.NoErr(err)
+	is.Equal(len(dirs), 1)
+	got, err := os.ReadFile(filepath.Join(dirs[0], "objects", strconv.FormatInt(a.ID, 10)))
+	is.NoErr(err)
+	is.Equal(string(got), "hello")
+
+	raw, err := os.ReadFile(filepath.Join(dirs[0], "manifest.json"))
+	is.NoErr(err)
+	var manifest []struct {
+		Object string `json:"object"`
+		Tag    string `json:"tag"`
+		Name   string `json:"name"`
+		Size   int64  `json:"size"`
+		SHA256 string `json:"sha256"`
+	}
+	is.NoErr(json.Unmarshal(raw, &manifest))
+	is.Equal(len(manifest), 2)
+	is.Equal(manifest[0].Object, "objects/"+strconv.FormatInt(b.ID, 10))
+	is.Equal(manifest[0].Tag, "release/1.0")
+	is.Equal(manifest[0].Name, "g.bin")
+	is.Equal(manifest[0].Size, int64(6))
+	is.Equal(manifest[0].SHA256, sha256Hex("world!"))
+	is.Equal(manifest[1].Object, "objects/"+strconv.FormatInt(a.ID, 10))
+	is.Equal(manifest[1].Tag, "v1")
+	is.Equal(manifest[1].Name, "f.txt")
 }
 
 func TestReleasesDisabled(t *testing.T) {

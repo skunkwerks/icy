@@ -374,7 +374,9 @@ repos:
 At startup, and each time the server gets `SIGHUP`, Icy reads these keys and
 makes the database match them. It adds what is new, updates what has changed
 and removes what the file no longer lists. A removed repository is moved to
-`repos-removed` in the data directory, not deleted. A reload applies only these
+`repos-removed` in the data directory, not deleted. Its LFS objects and its
+release files move with it. A `manifest.json` next to the release files
+lists the tag, name, size and sha256 of each one. A reload applies only these
 keys. Other settings, such as listen addresses, still need a restart, and the
 log says so if they have changed.
 

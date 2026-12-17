@@ -65,7 +65,7 @@ func (d *Backend) ApplyState(ctx context.Context, st *statefile.State) ([]string
 	defer stateMu.Unlock()
 
 	var changes []string
-	var removed []models.Repo
+	var removed []removedRepo
 	note := func(format string, args ...any) {
 		changes = append(changes, fmt.Sprintf(format, args...))
 	}
@@ -91,7 +91,15 @@ func (d *Backend) ApplyState(ctx context.Context, st *statefile.State) ([]string
 	return changes, nil
 }
 
-func (d *Backend) applyState(ctx context.Context, tx *db.Tx, st *statefile.State, note func(string, ...any)) ([]models.Repo, error) {
+// removedRepo is a repository the state file no longer lists, with the
+// release files it had. Their rows go when the repository row goes, so
+// they are read first.
+type removedRepo struct {
+	models.Repo
+	releases []models.ReleaseAsset
+}
+
+func (d *Backend) applyState(ctx context.Context, tx *db.Tx, st *statefile.State, note func(string, ...any)) ([]removedRepo, error) {
 	// Settings.
 	anon, err := d.store.GetAnonAccess(ctx, tx)
 	if err != nil {
@@ -223,16 +231,20 @@ func (d *Backend) applyState(ctx context.Context, tx *db.Tx, st *statefile.State
 	for _, r := range st.Repos {
 		wantRepos[r.Name] = true
 	}
-	var removed []models.Repo
+	var removed []removedRepo
 	for _, r := range dbRepos {
 		if wantRepos[r.Name] {
 			continue
+		}
+		releases, err := d.store.GetReleaseAssets(ctx, tx, r.ID)
+		if err != nil {
+			return nil, err
 		}
 		if err := d.store.DeleteRepoByName(ctx, tx, r.Name); err != nil {
 			return nil, err
 		}
 		note("remove repository %s", r.Name)
-		removed = append(removed, r)
+		removed = append(removed, removedRepo{Repo: r, releases: releases})
 	}
 
 	// Every remaining repository now belongs to a user in the file, so
@@ -328,28 +340,38 @@ func (d *Backend) applyCollabs(ctx context.Context, tx *db.Tx, r statefile.RepoS
 	return nil
 }
 
-// archiveRepo moves a removed repository, and its LFS objects, out of the
-// way into dest. Errors are logged: the database has already changed and
-// the next reload does not retry.
-func (d *Backend) archiveRepo(dest string, r models.Repo, note func(string, ...any)) {
-	move := func(src, dst string) {
+// archiveRepo moves a removed repository, its LFS objects and its release
+// files out of the way into dest. Errors are logged: the database has
+// already changed and the next reload does not retry.
+func (d *Backend) archiveRepo(dest string, r removedRepo, note func(string, ...any)) {
+	move := func(src, dst string) bool {
 		if _, err := os.Lstat(src); errors.Is(err, fs.ErrNotExist) {
-			return
+			return false
 		}
 		if err := os.MkdirAll(filepath.Dir(dst), os.ModePerm); err != nil {
 			d.logger.Error("failed to archive removed repository", "repo", r.Name, "err", err)
-			return
+			return false
 		}
 		if err := os.Rename(src, dst); err != nil {
 			d.logger.Error("failed to archive removed repository", "repo", r.Name, "err", err)
-			return
+			return false
 		}
 		note("move %s to %s", src, dst)
+		return true
 	}
 
 	rel := strings.ReplaceAll(r.Name, "/", string(os.PathSeparator))
 	move(d.repoPath(r.Name), filepath.Join(dest, rel+".git"))
 	move(filepath.Join(d.cfg.DataPath, "lfs", strconv.FormatInt(r.ID, 10)), filepath.Join(dest, rel+".lfs"))
+
+	// Release files are stored by row id and the rows are gone, so the
+	// manifest is the only record of what each file was.
+	releases := filepath.Join(dest, rel+".releases")
+	if move(d.releaseDir(r.ID), releases) {
+		if err := writeReleaseManifest(releases, r.releases); err != nil {
+			d.logger.Error("failed to write the release manifest", "repo", r.Name, "err", err)
+		}
+	}
 }
 
 // ensureRepoOnDisk creates a bare repository for r if there is none, and

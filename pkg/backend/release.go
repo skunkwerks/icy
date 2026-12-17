@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -135,6 +136,39 @@ func (d *Backend) releaseDir(repoID int64) string {
 
 func releaseObjectPath(id int64) string {
 	return path.Join("objects", strconv.FormatInt(id, 10))
+}
+
+// releaseManifestName is the file written next to archived release files.
+const releaseManifestName = "manifest.json"
+
+// archivedReleaseAsset is one entry of that file.
+type archivedReleaseAsset struct {
+	// Object is the path of the file below the archived directory.
+	Object string `json:"object"`
+	Tag    string `json:"tag"`
+	Name   string `json:"name"`
+	Size   int64  `json:"size"`
+	SHA256 string `json:"sha256"`
+}
+
+// writeReleaseManifest lists the release files of a removed repository in
+// dir, the directory its files were moved to.
+func writeReleaseManifest(dir string, assets []models.ReleaseAsset) error {
+	entries := make([]archivedReleaseAsset, 0, len(assets))
+	for _, a := range assets {
+		entries = append(entries, archivedReleaseAsset{
+			Object: releaseObjectPath(a.ID),
+			Tag:    a.Tag,
+			Name:   a.Name,
+			Size:   a.Size,
+			SHA256: a.SHA256,
+		})
+	}
+	data, err := json.MarshalIndent(entries, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, releaseManifestName), append(data, '\n'), 0o600)
 }
 
 func releaseAssetFromModel(m models.ReleaseAsset) proto.ReleaseAsset {
