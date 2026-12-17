@@ -249,6 +249,8 @@ type releaseAssetJSON struct {
 	Size      int64     `json:"size"`
 	SHA256    string    `json:"sha256"`
 	CreatedAt time.Time `json:"created_at"`
+	// Commit is the commit the tag pointed at when the file was uploaded.
+	Commit string `json:"commit"`
 }
 
 func (h *releaseHandler) upload(w http.ResponseWriter, r *http.Request, repo proto.Repository, user proto.User, tag, file string) {
@@ -286,6 +288,7 @@ func (h *releaseHandler) upload(w http.ResponseWriter, r *http.Request, repo pro
 		Size:      a.Size,
 		SHA256:    a.SHA256,
 		CreatedAt: a.CreatedAt.UTC(),
+		Commit:    a.Commit,
 	}); err != nil {
 		log.FromContext(ctx).Error("failed to write upload answer", "err", err)
 	}

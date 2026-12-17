@@ -14,12 +14,12 @@ type releaseStore struct{}
 var _ store.ReleaseStore = (*releaseStore)(nil)
 
 // CreateReleaseAsset implements store.ReleaseStore.
-func (*releaseStore) CreateReleaseAsset(ctx context.Context, h db.Handler, repoID, userID int64, tag, name string, size int64, sha256 string) (models.ReleaseAsset, error) {
+func (*releaseStore) CreateReleaseAsset(ctx context.Context, h db.Handler, repoID, userID int64, tag, name string, size int64, sha256, commitID string) (models.ReleaseAsset, error) {
 	uid := sql.NullInt64{Int64: userID, Valid: userID > 0}
-	query := h.Rebind(`INSERT INTO release_assets (repo_id, user_id, tag, name, size, sha256, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP) RETURNING id;`)
+	query := h.Rebind(`INSERT INTO release_assets (repo_id, user_id, tag, name, size, sha256, commit_id, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP) RETURNING id;`)
 	var id int64
-	if err := h.GetContext(ctx, &id, query, repoID, uid, tag, name, size, sha256); err != nil {
+	if err := h.GetContext(ctx, &id, query, repoID, uid, tag, name, size, sha256, commitID); err != nil {
 		return models.ReleaseAsset{}, db.WrapError(err)
 	}
 

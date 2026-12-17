@@ -174,3 +174,31 @@ func TestReleaseAssetsMigration(t *testing.T) {
 		t.Error("release_assets missing after migrating again")
 	}
 }
+
+func TestReleaseCommitMigration(t *testing.T) {
+	ctx := config.WithContext(context.TODO(), config.DefaultConfig())
+	dbx := openTestDB(ctx, t)
+	if err := Migrate(ctx, dbx); err != nil {
+		t.Fatal(err)
+	}
+	if !hasColumn(t, dbx, "release_assets", "commit_id") {
+		t.Fatal("release_assets has no column commit_id")
+	}
+
+	// Rolling back drops the column and keeps the table.
+	rollbackTo(ctx, t, dbx, releaseCommitVersion-1)
+	if hasColumn(t, dbx, "release_assets", "commit_id") {
+		t.Error("commit_id still there after rollback")
+	}
+	if !hasColumn(t, dbx, "release_assets", "sha256") {
+		t.Error("rollback of commit_id went too far")
+	}
+
+	// And it can be applied again.
+	if err := Migrate(ctx, dbx); err != nil {
+		t.Fatal(err)
+	}
+	if !hasColumn(t, dbx, "release_assets", "commit_id") {
+		t.Error("commit_id missing after migrating again")
+	}
+}

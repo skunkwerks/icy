@@ -540,7 +540,8 @@ func TestReleaseUploadBody(t *testing.T) {
 	is.Equal(got["sha256"], sum("abc"))
 	_, err := time.Parse(time.RFC3339, got["created_at"].(string))
 	is.NoErr(err)
-	is.Equal(len(got), 5)
+	is.Equal(got["commit"], f.gitOut(t, "pub", "rev-parse", "v1^{commit}"))
+	is.Equal(len(got), 6)
 	is.Equal(w.Header().Get("Location"), "/pub/releases/v1/c")
 	is.Equal(w.Header().Get("Content-Type"), "application/json")
 

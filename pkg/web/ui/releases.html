@@ -1,13 +1,14 @@
 {{define "content"}}
 {{range .Body.Releases}}
 <section class="release" id="{{.Anchor}}">
-<h2>{{if .TreeURL}}<a href="{{.TreeURL}}">{{.Tag}}</a> <code>{{.Short}}</code>{{else}}{{.Tag}} <span class="badge">tag deleted</span>{{end}}</h2>
+<h2>{{if .TreeURL}}<a href="{{.TreeURL}}">{{.Tag}}</a> <code>{{.Short}}</code>{{else}}{{.Tag}} <span class="badge">tag deleted</span>{{end}}{{if .Moved}} <span class="badge" title="The tag points at another commit than it did when a file below was uploaded.">tag moved</span>{{end}}</h2>
 <table class="list">
 <tbody>
 {{range .Files}}<tr>
 <td><a href="{{.URL}}">{{.Name}}</a></td>
 <td class="size nowrap">{{.Size}}</td>
 <td class="wide"><code>{{.SHA256}}</code></td>
+<td class="nowrap">{{if .Commit}}<a href="{{.CommitURL}}"><code>{{.Commit}}</code></a>{{end}}</td>
 <td class="nowrap"><time datetime="{{iso .Uploaded}}">{{date .Uploaded}}</time></td>
 </tr>
 {{end}}</tbody>

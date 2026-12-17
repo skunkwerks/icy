@@ -308,6 +308,34 @@ func TestReleaseTagCommits(t *testing.T) {
 	is.Equal(len(got), 0)
 }
 
+// TestReleaseRecordsCommit checks that each file keeps the commit its tag
+// pointed at when it was uploaded, also after the tag moves.
+func TestReleaseRecordsCommit(t *testing.T) {
+	is := is.New(t)
+	f := newReleaseFixture(t)
+
+	light, err := f.upload("v1", "a", "aaa", "")
+	is.NoErr(err)
+	is.Equal(light.Commit, f.head)
+	// An annotated tag is recorded as its commit, not as the tag object.
+	annotated, err := f.upload("v2", "a", "aaa", "")
+	is.NoErr(err)
+	is.Equal(annotated.Commit, f.head)
+
+	// Move v1 to a new commit.
+	is.NoErr(os.WriteFile(filepath.Join(f.work, "README"), []byte("changed\n"), 0o644))
+	f.git(t, "commit", "-q", "-a", "-m", "second")
+	second := f.git(t, "rev-parse", "HEAD")
+	f.git(t, "tag", "-f", "v1")
+	f.push(t, "main", "v1")
+
+	later, err := f.upload("v1", "b", "bbb", "")
+	is.NoErr(err)
+	is.Equal(later.Commit, second)
+	old, _ := readAsset(t, f, "v1", "a")
+	is.Equal(old.Commit, f.head)
+}
+
 func TestReleaseTagArgs(t *testing.T) {
 	is := is.New(t)
 	f := newReleaseFixture(t)

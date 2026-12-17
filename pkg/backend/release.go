@@ -182,6 +182,8 @@ type archivedReleaseAsset struct {
 	Name   string `json:"name"`
 	Size   int64  `json:"size"`
 	SHA256 string `json:"sha256"`
+	// Commit is the commit the tag pointed at when the file was uploaded.
+	Commit string `json:"commit,omitempty"`
 }
 
 // writeReleaseManifest lists the release files of a removed repository in
@@ -195,6 +197,7 @@ func writeReleaseManifest(dir string, assets []models.ReleaseAsset) error {
 			Name:   a.Name,
 			Size:   a.Size,
 			SHA256: a.SHA256,
+			Commit: a.CommitID,
 		})
 	}
 	data, err := json.MarshalIndent(entries, "", "  ")
@@ -214,6 +217,7 @@ func releaseAssetFromModel(m models.ReleaseAsset) proto.ReleaseAsset {
 		Size:      m.Size,
 		SHA256:    m.SHA256,
 		CreatedAt: m.CreatedAt,
+		Commit:    m.CommitID,
 	}
 }
 
@@ -257,7 +261,10 @@ func (d *Backend) CreateReleaseAsset(ctx context.Context, repo proto.Repository,
 	}
 	wantSHA256 = strings.ToLower(wantSHA256)
 
-	if _, err := d.ReleaseTagCommit(ctx, repo, tag); err != nil {
+	// The tag can move later, so the file keeps the commit it points at
+	// now.
+	commit, err := d.ReleaseTagCommit(ctx, repo, tag)
+	if err != nil {
 		return proto.ReleaseAsset{}, err
 	}
 
@@ -304,7 +311,7 @@ func (d *Backend) CreateReleaseAsset(ctx context.Context, repo proto.Repository,
 	var m models.ReleaseAsset
 	if err := d.db.TransactionContext(ctx, func(tx *db.Tx) error {
 		var err error
-		m, err = d.store.CreateReleaseAsset(ctx, tx, repo.ID(), user.ID(), tag, name, size, sum)
+		m, err = d.store.CreateReleaseAsset(ctx, tx, repo.ID(), user.ID(), tag, name, size, sum, commit)
 		if err != nil {
 			return err
 		}

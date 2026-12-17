@@ -3,6 +3,9 @@ package web
 import (
 	"html"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -41,6 +44,21 @@ func TestUIReleasesPage(t *testing.T) {
 	is.True(strings.Contains(body, "2 B"))
 	is.True(strings.Contains(body, "961b6dd3ede3cb8ecbaacbd68de040cd78eb2ed5889130cceb4c49268ea4d506")) // sha256 of "aa"
 	is.True(!strings.Contains(body, "No releases."))
+
+	// Each file links to the commit its tag pointed at when it was
+	// uploaded. Nothing has moved yet.
+	built := f.gitOut(t, "pub", "rev-parse", "v1^{commit}")
+	is.True(strings.Contains(body, `href="/pub/commit/`+built+`"`))
+	is.True(!strings.Contains(body, "tag moved"))
+
+	// Move v1 to a new commit. The file keeps the commit it was built
+	// from, and the release is marked.
+	moved := f.commitAndRetag(t, "pub", "v1")
+	is.True(moved != built)
+	body = f.get("/pub/releases", nil).Body.String()
+	is.True(strings.Contains(body, "tag moved"))
+	is.True(strings.Contains(body, `href="/pub/commit/`+built+`"`))
+	is.True(strings.Contains(body, "<code>"+shortID(moved)+"</code>"))
 
 	// A release whose tag is gone is still listed, without a tree link.
 	f.git(t, "pub", "tag", "-d", "v2")
@@ -133,4 +151,34 @@ func TestUIReleasesEscaping(t *testing.T) {
 		is.True(strings.Contains(strings.Join(hrefs(refs), "\n"), want))
 		is.True(strings.Contains(body, `id="`+releaseAnchor(tag)+`"`))
 	}
+}
+
+// gitOut runs git in the bare directory of a fixture repository and
+// returns what it prints.
+func (f *releaseFixture) gitOut(t *testing.T, repo string, args ...string) string {
+	t.Helper()
+	dir := filepath.Join(f.cfg.DataPath, "repos", repo+".git")
+	cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = append(os.Environ(),
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_AUTHOR_NAME=Ada",
+		"GIT_AUTHOR_EMAIL=ada@example.org",
+		"GIT_COMMITTER_NAME=Ada",
+		"GIT_COMMITTER_EMAIL=ada@example.org",
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v: %s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// commitAndRetag makes a new commit in a fixture repository and moves tag
+// to it. It returns the new commit id.
+func (f *releaseFixture) commitAndRetag(t *testing.T, repo, tag string) string {
+	t.Helper()
+	id := f.gitOut(t, repo, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "second")
+	f.gitOut(t, repo, "tag", "-f", tag, id)
+	return id
 }

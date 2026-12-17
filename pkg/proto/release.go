@@ -16,6 +16,10 @@ type ReleaseAsset struct {
 	Size      int64
 	SHA256    string
 	CreatedAt time.Time
+	// Commit is the commit the tag pointed at when the file was uploaded.
+	// The tag can move later. It is empty for a file uploaded before the
+	// commit was recorded.
+	Commit string
 }
 
 var (

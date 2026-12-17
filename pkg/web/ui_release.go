@@ -17,6 +17,10 @@ type releaseFileRow struct {
 	Size     string
 	SHA256   string
 	Uploaded time.Time
+	// Commit is the commit the tag pointed at when the file was uploaded,
+	// in short form, with a link to it. Both are empty for an older file.
+	Commit    string
+	CommitURL string
 }
 
 // releaseRow is one release, the files of one tag.
@@ -26,8 +30,11 @@ type releaseRow struct {
 	TreeURL string
 	Short   string
 	Deleted bool
-	Files   []releaseFileRow
-	newest  time.Time
+	// Moved is whether the tag now points at another commit than it did
+	// when one of the files was uploaded.
+	Moved  bool
+	Files  []releaseFileRow
+	newest time.Time
 }
 
 // releaseAnchor is the id of a release section. It is the tag in hex, so
@@ -77,13 +84,21 @@ func (c *repoCtx) releases(rest string) {
 			byTag[a.Tag] = row
 			rows = append(rows, row)
 		}
-		row.Files = append(row.Files, releaseFileRow{
+		file := releaseFileRow{
 			Name:     a.Name,
 			URL:      releaseFileURL(name, a.Tag, a.Name),
 			Size:     humanize.IBytes(uint64(a.Size)), //nolint:gosec
 			SHA256:   a.SHA256,
 			Uploaded: a.CreatedAt,
-		})
+		}
+		if a.Commit != "" {
+			file.Commit = shortID(a.Commit)
+			file.CommitURL = pageURL(name, "commit", a.Commit, "")
+			if now, ok := commits[a.Tag]; ok && now != a.Commit {
+				row.Moved = true
+			}
+		}
+		row.Files = append(row.Files, file)
 		if a.CreatedAt.After(row.newest) {
 			row.newest = a.CreatedAt
 		}

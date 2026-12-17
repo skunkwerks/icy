@@ -376,7 +376,7 @@ makes the database match them. It adds what is new, updates what has changed
 and removes what the file no longer lists. A removed repository is moved to
 `repos-removed` in the data directory, not deleted. Its LFS objects and its
 release files move with it. A `manifest.json` next to the release files
-lists the tag, name, size and sha256 of each one. A reload applies only these
+lists the tag, name, size, sha256 and commit of each one. A reload applies only these
 keys. Other settings, such as listen addresses, still need a restart, and the
 log says so if they have changed.
 
@@ -846,8 +846,8 @@ curl -fsS -T icy-1.2.0.tar.gz \
   https://icy.example/myrepo/releases/v1.2.0/icy-1.2.0.tar.gz
 ```
 
-The answer is `201 Created` with the download URL in `Location` and a JSON
-body with `tag`, `name`, `size`, `sha256` and `created_at`.
+The answer is `201 Created` with the download path in `Location` and a JSON
+body with `tag`, `name`, `size`, `sha256`, `commit` and `created_at`.
 
 Download it like any file. Private repositories need the token, public ones
 do not:
@@ -884,6 +884,10 @@ A single file can also be deleted over HTTP with
   real tag counts, not a branch, `HEAD` or a commit id. A release whose
   tag is deleted later keeps its files and can still be downloaded, but
   takes no new ones.
+- A tag can be moved to another commit after a file is uploaded. Icy
+  records the commit that the tag pointed at for each file. The releases
+  page and `repo release list` show it, and the page marks a release whose
+  tag has moved since.
 - Files are never overwritten. Uploading a name that exists gives `409`.
   Delete it first, then upload again.
 - File names match `^[A-Za-z0-9][A-Za-z0-9._+~-]{0,254}$`.

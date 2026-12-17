@@ -50,13 +50,13 @@ func releaseListCommand() *cobra.Command {
 				return err
 			}
 
-			t := table.New().Headers("Tag", "Name", "Size", "SHA256")
+			t := table.New().Headers("Tag", "Name", "Size", "SHA256", "Commit")
 			n := 0
 			for _, a := range assets {
 				if len(args) > 1 && a.Tag != args[1] {
 					continue
 				}
-				t = t.Row(a.Tag, a.Name, strconv.FormatInt(a.Size, 10), a.SHA256)
+				t = t.Row(a.Tag, a.Name, strconv.FormatInt(a.Size, 10), a.SHA256, a.Commit)
 				n++
 			}
 			if n == 0 {

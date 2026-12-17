@@ -75,7 +75,7 @@ func TestReleaseList(t *testing.T) {
 
 	out, _, err := runRepoOutput(t, reader, "release", "list", "app")
 	is.NoErr(err)
-	for _, want := range []string{"Tag", "Name", "Size", "SHA256", "a.tgz", "b.tgz", "c.tgz", "v2", "10"} {
+	for _, want := range []string{"Tag", "Name", "Size", "SHA256", "Commit", "a.tgz", "b.tgz", "c.tgz", "v2", "10"} {
 		is.True(strings.Contains(out, want))
 	}
 

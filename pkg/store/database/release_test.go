@@ -52,9 +52,12 @@ func TestReleaseAssetStore(t *testing.T) {
 	ctx, dbx, s, u, r := newReleaseTestStore(t)
 
 	sum := "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-	a, err := s.CreateReleaseAsset(ctx, dbx, r.ID, u.ID, "v1", "b.tar.gz", 10, sum)
+	a, err := s.CreateReleaseAsset(ctx, dbx, r.ID, u.ID, "v1", "b.tar.gz", 10, sum, "c0ffee")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if a.CommitID != "c0ffee" {
+		t.Errorf("stored commit %q, want c0ffee", a.CommitID)
 	}
 	if a.ID == 0 || a.RepoID != r.ID || !a.UserID.Valid || a.UserID.Int64 != u.ID ||
 		a.Tag != "v1" || a.Name != "b.tar.gz" || a.Size != 10 || a.SHA256 != sum || a.CreatedAt.IsZero() {
@@ -62,19 +65,19 @@ func TestReleaseAssetStore(t *testing.T) {
 	}
 
 	// The same repository, tag and name again is a recognisable error.
-	if _, err := s.CreateReleaseAsset(ctx, dbx, r.ID, u.ID, "v1", "b.tar.gz", 3, sum); !errors.Is(err, db.ErrDuplicateKey) {
+	if _, err := s.CreateReleaseAsset(ctx, dbx, r.ID, u.ID, "v1", "b.tar.gz", 3, sum, ""); !errors.Is(err, db.ErrDuplicateKey) {
 		t.Errorf("duplicate: got %v, want ErrDuplicateKey", err)
 	}
 
 	// No uploader is recorded as NULL.
-	anon, err := s.CreateReleaseAsset(ctx, dbx, r.ID, 0, "v1", "a.zip", 1, sum)
+	anon, err := s.CreateReleaseAsset(ctx, dbx, r.ID, 0, "v1", "a.zip", 1, sum, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if anon.UserID.Valid {
 		t.Errorf("user id = %+v, want NULL", anon.UserID)
 	}
-	if _, err := s.CreateReleaseAsset(ctx, dbx, r.ID, u.ID, "release/0.9", "z", 1, sum); err != nil {
+	if _, err := s.CreateReleaseAsset(ctx, dbx, r.ID, u.ID, "release/0.9", "z", 1, sum, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -136,7 +139,7 @@ func TestReleaseAssetUploaderDeleted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.CreateReleaseAsset(ctx, dbx, r.ID, ci.ID, "v1", "f", 1, "x"); err != nil {
+	if _, err := s.CreateReleaseAsset(ctx, dbx, r.ID, ci.ID, "v1", "f", 1, "x", ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.DeleteUserByUsername(ctx, dbx, "ci"); err != nil {
@@ -153,7 +156,7 @@ func TestReleaseAssetUploaderDeleted(t *testing.T) {
 
 func TestReleaseAssetsCascadeOnRepoDelete(t *testing.T) {
 	ctx, dbx, s, u, r := newReleaseTestStore(t)
-	if _, err := s.CreateReleaseAsset(ctx, dbx, r.ID, u.ID, "v1", "f", 1, "x"); err != nil {
+	if _, err := s.CreateReleaseAsset(ctx, dbx, r.ID, u.ID, "v1", "f", 1, "x", ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.DeleteRepoByName(ctx, dbx, "app"); err != nil {
@@ -168,7 +171,7 @@ func TestReleaseAssetsCascadeOnRepoDelete(t *testing.T) {
 	}
 
 	// A row for a repository that does not exist is refused.
-	if _, err := s.CreateReleaseAsset(ctx, dbx, r.ID, u.ID, "v1", "f", 1, "x"); err == nil {
+	if _, err := s.CreateReleaseAsset(ctx, dbx, r.ID, u.ID, "v1", "f", 1, "x", ""); err == nil {
 		t.Error("created a release file for a deleted repository")
 	}
 }
