@@ -387,6 +387,7 @@ func (d *Backend) DeleteRepository(ctx context.Context, name string) error {
 		return err
 	}
 
+	var releaseDir string
 	if err := d.db.TransactionContext(ctx, func(tx *db.Tx) error {
 		repom, dberr := d.store.GetRepoByName(ctx, tx, name)
 		if dberr != nil {
@@ -423,9 +424,19 @@ func (d *Backend) DeleteRepository(ctx context.Context, name string) error {
 			return db.WrapError(err)
 		}
 
+		// Release rows go with the repository by cascade. Their files
+		// are removed once the delete is committed.
+		releaseDir = d.releaseDir(repom.ID)
+
 		return os.RemoveAll(rp)
 	}); err != nil {
 		return wrapRepoError(err)
+	}
+
+	if releaseDir != "" {
+		if err := os.RemoveAll(releaseDir); err != nil {
+			d.logger.Error("failed to remove release files", "repo", name, "err", err)
+		}
 	}
 
 	if wh == nil {
