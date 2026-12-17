@@ -256,11 +256,8 @@ func (h *releaseHandler) upload(w http.ResponseWriter, r *http.Request, repo pro
 	cfg := config.FromContext(ctx)
 	be := backend.FromContext(ctx)
 
+	// The backend checks the form of the checksum before it reads the body.
 	sum := r.Header.Get("X-Checksum-Sha256")
-	if sum != "" && !validChecksumHeader(sum) {
-		renderReleaseError(w, http.StatusBadRequest, proto.ErrInvalidReleaseChecksum.Error())
-		return
-	}
 
 	// Content-Length is only used to refuse early. The cap that counts is
 	// on the bytes read.
@@ -292,19 +289,6 @@ func (h *releaseHandler) upload(w http.ResponseWriter, r *http.Request, repo pro
 	}); err != nil {
 		log.FromContext(ctx).Error("failed to write upload answer", "err", err)
 	}
-}
-
-// validChecksumHeader reports whether s is 64 hex digits, in either case.
-func validChecksumHeader(s string) bool {
-	if len(s) != 64 {
-		return false
-	}
-	for _, c := range s {
-		if !strings.ContainsRune("0123456789abcdefABCDEF", c) {
-			return false
-		}
-	}
-	return true
 }
 
 func (h *releaseHandler) remove(w http.ResponseWriter, r *http.Request, repo proto.Repository, tag, file string) {
