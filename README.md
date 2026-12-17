@@ -888,7 +888,7 @@ A single file can also be deleted over HTTP with
 - Tags are 1 to 255 bytes, with no space, control character,
   `~ ^ : ? * [ \`, `..` or `@{`. They do not start with `-` or `/`, do not
   end with `/` or `.`, have no empty part, no part starting with `.` and no
-  part ending in `.lock`.
+  part ending in `.lock` or `.git`.
 - Writes take only the `Authorization` header: `token <token>`,
   `Bearer <jwt>`, or basic auth with the token as user or password. The web
   UI session cookie is never enough, and an anonymous caller can never
@@ -903,14 +903,14 @@ CI, add it as a `read-write` collaborator on that one repository, and
 create the token as that user.
 
 Set `releases.enabled: false`, or `ICY_RELEASES_ENABLED=false`, to turn
-release files off. Every release URL then answers 404 and the web UI has no
-releases tab.
+release files off. The server then has no release URLs. A download answers
+404, an upload is refused, and the web UI has no releases tab.
 
 #### Status codes
 
 | Situation | Answer |
 |---|---|
-| malformed URL, or releases turned off | 404 |
+| malformed URL | 404 |
 | anonymous, keyless access off | 401 |
 | bad credentials | 403 |
 | repository missing or not readable, anonymous | 401 |
@@ -1441,13 +1441,20 @@ is fine.
 A repository created before this rule keeps working over SSH, git over HTTP
 and in the TUI. The web UI does not show it, it has no release files, and the
 server logs a warning for it at startup. Rename it to show it in the web UI.
-For a name with a `releases` segment, such as `team/releases`, use the `.git`
-suffix to clone it over HTTP: without it the URL reads as a release file.
+A name with a `releases` segment, such as `team/releases`, still clones,
+fetches and pushes over HTTP, with or without the `.git` suffix.
 
 Git requests win over web pages. A file whose path ends like a git request,
 such as `HEAD` or `info/refs`, cannot be shown in the web UI.
 Release file URLs come before git requests, so `/<repo>/releases/v1/HEAD`
-is a release file.
+is a release file. Four kinds of request under `/<repo>/releases/` always go
+to git, so that a repository with `releases` in its name keeps working:
+
+- a path with a part ending in `.git` before the last one, which covers
+  Git LFS
+- `info/refs?service=git-...`
+- a `POST` to `git-upload-pack`, `git-receive-pack` or `git-upload-archive`
+- any path with `?go-get=1`
 
 Set `web.owner` and `web.description` in `config.yaml` to fill in the front
 page. Set `web.enabled: false`, or `ICY_WEB_ENABLED=false`, to turn the web UI

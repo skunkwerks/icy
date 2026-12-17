@@ -47,9 +47,53 @@ func ReleaseController(_ context.Context, r *mux.Router, sessionUser func(*http.
 // first reserved segment is "releases", in any case, with a repository
 // name before it and something after it. The handler parses the path
 // properly and answers 404 for anything else.
+//
+// Two kinds of request are left for the routes that follow. With releases
+// turned off there are no release URLs at all. And a git request is never a
+// release request, see isGitRequest.
 func isReleaseFileRequest(r *http.Request) bool {
+	if cfg := config.FromContext(r.Context()); cfg == nil || !cfg.Releases.Enabled {
+		return false
+	}
 	repo, page, rest, ok := splitUIPath(r.URL.Path)
-	return ok && repo != "" && page == "releases" && rest != ""
+	if !ok || repo == "" || page != "releases" || rest == "" {
+		return false
+	}
+	return !isGitRequest(r, strings.Split(rest, "/"))
+}
+
+// isGitRequest reports whether a request below /{repo}/releases/ is for
+// git and not for a release file. A repository made before "releases" was
+// reserved can have that segment in its name, and its git URLs then look
+// like release URLs. after is the path after the "releases" segment.
+//
+// Only the request is looked at, never a repository, so the choice tells a
+// caller nothing about which names exist. These are git requests:
+//
+//	any path with a part ending in .git before the last one
+//	GET  .../info/refs?service=git-...
+//	POST .../git-upload-pack, git-receive-pack or git-upload-archive
+//	any path with ?go-get=1
+//
+// git-lfs always adds .git to the remote URL, so the first line covers it.
+func isGitRequest(r *http.Request, after []string) bool {
+	if isGoGet(r) {
+		return true
+	}
+	last := after[len(after)-1]
+	for _, seg := range after[:len(after)-1] {
+		if strings.HasSuffix(strings.ToLower(seg), ".git") {
+			return true
+		}
+	}
+	switch r.Method {
+	case http.MethodGet:
+		return len(after) >= 2 && after[len(after)-2] == "info" && last == "refs" &&
+			strings.HasPrefix(r.URL.Query().Get("service"), "git-")
+	case http.MethodPost:
+		return last == "git-upload-pack" || last == "git-receive-pack" || last == "git-upload-archive"
+	}
+	return false
 }
 
 // releaseWrite reports whether a method changes a release.

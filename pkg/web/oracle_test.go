@@ -260,6 +260,10 @@ func TestReleaseDoesNotRevealPrivateRepositories(t *testing.T) {
 		"/%s/releases/main/f.txt",
 		"/%s/releases/v1/HEAD",
 		"/%s/releases/v1/info/refs",
+		"/%s/releases/v1/info/refs?service=git-upload-pack",
+		"/%s/releases/v1/git-upload-pack",
+		"/%s/releases/x.git/info/refs",
+		"/%s/releases/v1/f.txt?go-get=1",
 	}
 	for who, auth := range callers {
 		for _, p := range paths {

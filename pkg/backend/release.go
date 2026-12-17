@@ -38,7 +38,8 @@ func ValidReleaseAssetName(name string) bool {
 // ValidReleaseTag reports whether tag may name a release. It is a subset of
 // what git accepts as a ref name, checked before git is asked anything, so
 // a tag can never reach git as an option, a revision expression or a path
-// outside refs/tags.
+// outside refs/tags. No part may end in ".git": such a part in a URL means
+// a git request, see the web package.
 func ValidReleaseTag(tag string) bool {
 	if len(tag) == 0 || len(tag) > 255 || !utf8.ValidString(tag) {
 		return false
@@ -55,7 +56,8 @@ func ValidReleaseTag(tag string) bool {
 		}
 	}
 	for _, seg := range strings.Split(tag, "/") {
-		if strings.HasPrefix(seg, ".") || strings.HasSuffix(seg, ".lock") {
+		if strings.HasPrefix(seg, ".") || strings.HasSuffix(seg, ".lock") ||
+			strings.HasSuffix(strings.ToLower(seg), ".git") {
 			return false
 		}
 	}

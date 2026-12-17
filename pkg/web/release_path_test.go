@@ -102,6 +102,10 @@ func TestParseReleasePathRefuses(t *testing.T) {
 		"/a%20b/releases/v/f",
 		"/r/tree/releases/v/f",
 		"/r/log/x/releases/v/f",
+		// a .git part after "releases" is a git URL, never a tag
+		"/a/releases/b.git/info/refs",
+		"/a/releases/b.git/f",
+		"/a/releases/x/B.GIT/f",
 		// the reserved segment must be "releases" exactly
 		"/r/Releases/v1/f",
 		"/r/RELEASES/v1/f",

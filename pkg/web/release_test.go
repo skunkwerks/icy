@@ -408,7 +408,12 @@ func TestReleaseRoutes(t *testing.T) {
 	w := f.send(http.MethodPut, "/pub/releases/x/info/refs", strings.NewReader("refs file"), nil, "Authorization", writer)
 	is.Equal(w.Code, http.StatusCreated)
 	is.Equal(f.send(http.MethodGet, "/pub/releases/x/info/refs", nil, nil).Body.String(), "refs file")
-	is.Equal(f.send(http.MethodGet, "/pub/releases/x/info/refs?service=git-upload-pack", nil, nil).Body.String(), "refs file")
+
+	// With the smart HTTP query the same path is a git request, for a
+	// repository named pub/releases/x that does not exist.
+	w = f.send(http.MethodGet, "/pub/releases/x/info/refs?service=git-upload-pack", nil, nil)
+	is.True(w.Code != http.StatusOK)
+	is.True(!strings.Contains(w.Body.String(), "refs file"))
 
 	// One URL per file: no .git, no other spelling of "releases", no
 	// encoded slash, no dot segments.
@@ -693,16 +698,32 @@ func TestReleaseDeleteAndRepoLifecycle(t *testing.T) {
 func TestReleasesDisabledHTTP(t *testing.T) {
 	is := is.New(t)
 	f := newReleaseFixture(t)
+	f.addLegacyRepo(t, "a/releases", false)
 	owner := "Token " + f.token(t, f.owner)
 	f.cfg.Releases.Enabled = false
-	for _, repo := range []string{"pub", "secret", "ghost"} {
-		for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPut, http.MethodDelete, http.MethodPost} {
-			for _, auth := range []string{"", owner} {
+	for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPut, http.MethodDelete, http.MethodPost} {
+		for _, auth := range []string{"", owner} {
+			answers := map[string]uiAnswer{}
+			for _, repo := range []string{"pub", "secret", "ghost"} {
 				w := f.send(method, "/"+repo+"/releases/v1/f.txt", strings.NewReader("x"), nil, "Authorization", auth)
-				is.Equal(w.Code, http.StatusNotFound)
+				is.True(w.Code == http.StatusNotFound || w.Code == http.StatusMethodNotAllowed)
+				is.True(!strings.Contains(w.Body.String(), releaseBody))
+				answers[repo] = uiAnswerOf(w)
 			}
+			// A private repository still answers like a missing one.
+			is.Equal(answers["secret"], answers["ghost"])
 		}
 	}
+
+	// With releases off no URL is a release URL, so every git request for
+	// a repository with a "releases" segment reaches git, as it did before
+	// release files existed.
+	is.Equal(f.send(http.MethodGet, "/a/releases/HEAD", nil, nil).Code, http.StatusOK)
+	is.Equal(f.send(http.MethodGet, "/a/releases/info/refs?service=git-upload-pack", nil, nil).Code, http.StatusOK)
+
+	// Nothing was stored or removed while they were off.
+	f.cfg.Releases.Enabled = true
+	is.Equal(len(f.assets(t, "pub")), 1)
 }
 
 // TestReleasesWithoutWebUI checks uploads, downloads and deletes work when
@@ -720,6 +741,59 @@ func TestReleasesWithoutWebUI(t *testing.T) {
 	is.Equal(f.send(http.MethodGet, "/secret/releases/v1/f.txt", nil, nil, "Authorization", writer).Body.String(), releaseBody)
 	is.Equal(f.send(http.MethodDelete, "/pub/releases/v1/new.bin", nil, nil, "Authorization", writer).Code, http.StatusNoContent)
 	is.Equal(f.send(http.MethodGet, "/pub/releases", nil, nil).Code, http.StatusNotFound)
+}
+
+// TestReleaseLegacyGitRequests checks that a repository whose name has a
+// "releases" segment keeps git, LFS and go-get access over HTTP. Its git
+// URLs have the shape of release URLs.
+func TestReleaseLegacyGitRequests(t *testing.T) {
+	is := is.New(t)
+	f := newReleaseFixture(t)
+	owner := "Token " + f.token(t, f.owner)
+	for _, name := range []string{"a/releases", "a/releases/b"} {
+		f.addLegacyRepo(t, name, false)
+		for _, base := range []string{"/" + name, "/" + name + ".git"} {
+			w := f.send(http.MethodGet, base+"/info/refs?service=git-upload-pack", nil, nil)
+			is.Equal(w.Code, http.StatusOK)
+			is.Equal(w.Header().Get("Content-Type"), "application/x-git-upload-pack-advertisement")
+
+			w = f.send(http.MethodGet, base+"/info/refs?service=git-receive-pack", nil, nil, "Authorization", owner)
+			is.Equal(w.Code, http.StatusOK)
+			is.Equal(w.Header().Get("Content-Type"), "application/x-git-receive-pack-advertisement")
+
+			// A fetch with no wants. Git answers it, not the release handler.
+			w = f.send(http.MethodPost, base+"/git-upload-pack", strings.NewReader("0000"), nil,
+				"Content-Type", "application/x-git-upload-pack-request")
+			is.Equal(w.Code, http.StatusOK)
+			is.Equal(w.Header().Get("Content-Type"), "application/x-git-upload-pack-result")
+		}
+
+		// git-lfs always adds .git to the remote URL. The batch handler
+		// answers this broken request, not the release handler.
+		w := f.send(http.MethodPost, "/"+name+".git/info/lfs/objects/batch", strings.NewReader("{"), nil,
+			"Authorization", owner, "Content-Type", "application/vnd.git-lfs+json", "Accept", "application/vnd.git-lfs+json")
+		is.Equal(w.Code, http.StatusUnprocessableEntity)
+
+		w = f.send(http.MethodGet, "/"+name+"?go-get=1", nil, nil)
+		is.Equal(w.Code, http.StatusOK)
+		is.True(strings.Contains(w.Body.String(), "go-import"))
+	}
+
+	// None of this opens a way into release files: the same shapes on an
+	// ordinary repository are git requests for a name that does not exist.
+	for _, p := range []string{
+		"/pub/releases/v1/info/refs?service=git-upload-pack",
+		"/pub/releases/v1.git/f.txt",
+		"/pub/releases/x.git/v1/f.txt",
+	} {
+		w := f.send(http.MethodGet, p, nil, nil, "Authorization", owner)
+		is.True(w.Code != http.StatusOK)
+		is.True(!strings.Contains(w.Body.String(), releaseBody))
+	}
+	w := f.send(http.MethodPost, "/pub/releases/v1/git-receive-pack", strings.NewReader("0000"), nil,
+		"Authorization", owner, "Content-Type", "application/x-git-receive-pack-request")
+	is.True(w.Code != http.StatusOK)
+	is.Equal(len(f.assets(t, "pub")), 1)
 }
 
 // TestReleaseLegacyNames checks repositories whose names became reserved
