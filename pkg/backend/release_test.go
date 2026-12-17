@@ -288,6 +288,26 @@ func TestReleaseTagHandling(t *testing.T) {
 
 // TestReleaseTagArgs checks the tag can only reach git inside a full ref
 // name after --end-of-options, even if it got past validation.
+// TestReleaseTagCommits checks that one call resolves every tag, with an
+// annotated tag peeled to its commit, and that no tags is not an error.
+func TestReleaseTagCommits(t *testing.T) {
+	is := is.New(t)
+	f := newReleaseFixture(t)
+	got, err := f.be.ReleaseTagCommits(f.ctx, f.repo)
+	is.NoErr(err)
+	is.Equal(got, map[string]string{"v1": f.head, "v2": f.head, "release/1.0": f.head})
+
+	// The annotated tag is a tag object, not the commit.
+	tagObject := f.git(t, "rev-parse", "v2")
+	is.True(tagObject != f.head)
+
+	bare, err := f.be.CreateRepository(f.ctx, "bare", f.user, proto.RepositoryOptions{})
+	is.NoErr(err)
+	got, err = f.be.ReleaseTagCommits(f.ctx, bare)
+	is.NoErr(err)
+	is.Equal(len(got), 0)
+}
+
 func TestReleaseTagArgs(t *testing.T) {
 	is := is.New(t)
 	f := newReleaseFixture(t)

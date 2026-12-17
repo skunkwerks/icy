@@ -124,6 +124,39 @@ func (d *Backend) ReleaseTagCommit(_ context.Context, repo proto.Repository, tag
 	return lookupReleaseTag(r.Path, tag)
 }
 
+// ReleaseTagCommits returns the commit id of every tag in the repository,
+// by tag name, with annotated tags peeled to their commit. It runs git
+// once however many tags there are, for a page that lists many releases.
+func (d *Backend) ReleaseTagCommits(_ context.Context, repo proto.Repository) (map[string]string, error) {
+	r, err := repo.Open()
+	if err != nil {
+		return nil, err
+	}
+	out, err := git.NewCommand("show-ref", "--tags", "--dereference").RunInDir(r.Path)
+	if err != nil {
+		// show-ref fails with no output when there are no tags.
+		if len(out) == 0 && strings.Contains(err.Error(), "exit status 1") {
+			return map[string]string{}, nil
+		}
+		return nil, err
+	}
+	commits := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		oid, ref, ok := strings.Cut(line, " ")
+		tag, isTag := strings.CutPrefix(ref, git.RefsTags)
+		if !ok || !isTag {
+			continue
+		}
+		// The peeled line of an annotated tag follows its own line.
+		if peeled, isPeeled := strings.CutSuffix(tag, "^{}"); isPeeled {
+			commits[peeled] = oid
+		} else if _, seen := commits[tag]; !seen {
+			commits[tag] = oid
+		}
+	}
+	return commits, nil
+}
+
 // releaseStorage is where a repository's release files live. Only row ids
 // and random names are used below it, never a tag or a file name.
 func (d *Backend) releaseStorage(repoID int64) *storage.LocalStorage {

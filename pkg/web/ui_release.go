@@ -2,14 +2,12 @@ package web
 
 import (
 	"encoding/hex"
-	"errors"
 	"net/http"
 	"sort"
 	"time"
 
 	"github.com/dustin/go-humanize"
 	"github.com/skunkwerks/icy/pkg/backend"
-	"github.com/skunkwerks/icy/pkg/proto"
 )
 
 // releaseFileRow is one file on the releases page.
@@ -54,6 +52,15 @@ func (c *repoCtx) releases(rest string) {
 		return
 	}
 
+	// One git call resolves every tag, however many releases there are.
+	var commits map[string]string
+	if len(assets) > 0 {
+		if commits, err = be.ReleaseTagCommits(ctx, c.repo); err != nil {
+			c.internalError(err)
+			return
+		}
+	}
+
 	name := c.repo.Name()
 	byTag := map[string]*releaseRow{}
 	var rows []*releaseRow
@@ -61,15 +68,11 @@ func (c *repoCtx) releases(rest string) {
 		row := byTag[a.Tag]
 		if row == nil {
 			row = &releaseRow{Tag: a.Tag, Anchor: releaseAnchor(a.Tag)}
-			switch id, err := be.ReleaseTagCommit(ctx, c.repo, a.Tag); {
-			case err == nil:
+			if id, ok := commits[a.Tag]; ok {
 				row.TreeURL = pageURL(name, "tree", "", a.Tag)
 				row.Short = shortID(id)
-			case errors.Is(err, proto.ErrReleaseTagNotFound), errors.Is(err, proto.ErrInvalidReleaseTag):
+			} else {
 				row.Deleted = true
-			default:
-				c.internalError(err)
-				return
 			}
 			byTag[a.Tag] = row
 			rows = append(rows, row)
