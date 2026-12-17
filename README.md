@@ -1114,10 +1114,11 @@ again, and the wait doubles each time. With the defaults it tries five
 times, waiting 2, 4, 8, and 16 minutes, so it gives up about 30 minutes
 after the push. One failing webhook does not delay the others.
 
-A `401` or `403` answer is not retried. It means the receiver refused the
-credentials, and sending them again will not help. Icy logs the attempt
-and drops the delivery at once. Fix the token or the secret, then use
-`redeliver`.
+For a webhook with a bearer token, a `401` or `403` answer is not retried.
+It means that the receiver refused the token, and sending it again will not
+help. Icy logs the attempt and drops the delivery at once. Set the right
+token, then use `redeliver`. Without a bearer token these answers are
+retried like any other failure.
 
 The queue lives in the database, so deliveries survive a restart of the
 server. A delivery that was in flight when the server stopped is sent again

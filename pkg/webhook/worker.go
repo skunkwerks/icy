@@ -244,9 +244,11 @@ func (w *Worker) process(ctx context.Context, item models.QueuedWebhookDelivery,
 		if err := w.store.DeleteWebhookQueueItem(bg, w.db, item.ID); err != nil {
 			logger.Error("removing delivered webhook from queue", "err", err)
 		}
-	case sendErr == nil && (rec.status == http.StatusUnauthorized || rec.status == http.StatusForbidden):
-		// The receiver refused the credentials. Sending the same ones
-		// again will not help, and could get the token locked out.
+	case sendErr == nil && item.BearerToken != "" &&
+		(rec.status == http.StatusUnauthorized || rec.status == http.StatusForbidden):
+		// The receiver refused the token. Sending the same one again
+		// will not help, and could get it locked out. Without a token
+		// the same answer is an ordinary failure, and is retried.
 		logger.Warn("webhook delivery refused, not retrying", "status", rec.status)
 		if err := w.store.DeleteWebhookQueueItem(bg, w.db, item.ID); err != nil {
 			logger.Error("removing refused webhook from queue", "err", err)

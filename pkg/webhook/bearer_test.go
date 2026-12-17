@@ -121,6 +121,35 @@ func TestNoRetryOnRefusedCredentials(t *testing.T) {
 	}
 }
 
+// TestRefusalRetriedWithoutBearerToken checks that a 401 or 403 only ends a
+// delivery when a bearer token was sent. Without one the answer says
+// nothing about a token, and it is retried like any other failure.
+func TestRefusalRetriedWithoutBearerToken(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			e := newQueueEnv(t)
+			rcv := newReceiver(t, status)
+			hook := e.addWebhook(rcv.URL, "s3cret", EventPush)
+			w := e.worker()
+
+			e.push()
+			w.ProcessDue(e.ctx)
+			if got := len(e.queued(hook)); got != 1 {
+				t.Fatalf("%d deliveries queued after a %d, want 1 waiting for a retry", got, status)
+			}
+
+			e.advance(time.Hour)
+			w.ProcessDue(e.ctx)
+			if rcv.count() != 2 {
+				t.Errorf("receiver got %d requests, want 2", rcv.count())
+			}
+			if got := len(e.queued(hook)); got != 0 {
+				t.Errorf("%d deliveries still queued after the retry was accepted", got)
+			}
+		})
+	}
+}
+
 func TestBearerNotForwardedOnRedirect(t *testing.T) {
 	e := newQueueEnv(t)
 	target := newReceiver(t)
