@@ -1,0 +1,21 @@
+{{define "content"}}
+{{range .Body.Releases}}
+<section class="release" id="{{.Anchor}}">
+<h2>{{if .TreeURL}}<a href="{{.TreeURL}}">{{.Tag}}</a> <code>{{.Short}}</code>{{else}}{{.Tag}} <span class="badge">tag deleted</span>{{end}}</h2>
+<table class="list">
+<tbody>
+{{range .Files}}<tr>
+<td><a href="{{.URL}}">{{.Name}}</a></td>
+<td class="size nowrap">{{.Size}}</td>
+<td class="wide"><code>{{.SHA256}}</code></td>
+<td class="nowrap"><time datetime="{{iso .Uploaded}}">{{date .Uploaded}}</time></td>
+</tr>
+{{end}}</tbody>
+</table>
+</section>
+{{else}}
+<p class="muted">No releases.</p>
+<p>Upload a file for a tag with an access token:</p>
+<pre>{{.Body.Example}}</pre>
+{{end}}
+{{end}}

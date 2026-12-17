@@ -52,6 +52,8 @@ type repoView struct {
 	SSHURL      string
 	// Rev is the ?h= value links carry on, empty for the default branch.
 	Rev string
+	// Releases is whether the releases tab is shown.
+	Releases bool
 }
 
 // TabURL returns the URL of a repository tab.
@@ -119,6 +121,7 @@ func (c *repoCtx) page(title, tab string) *pageData {
 		Mirror:      c.repo.IsMirror(),
 		HTTPURL:     httpCloneURL(cfg, name),
 		Rev:         c.rev,
+		Releases:    cfg.Releases.Enabled,
 	}
 	if cfg.SSH.Enabled {
 		p.Repo.SSHURL = sshCloneURL(cfg, name)
@@ -692,6 +695,8 @@ type refRow struct {
 	TreeURL string
 	LogURL  string
 	IsHead  bool
+	// FilesURL links to the tag's release files, if it has any.
+	FilesURL string
 }
 
 // refs renders the branches and tags.
@@ -710,6 +715,7 @@ func (c *repoCtx) refs() {
 	}
 
 	name := c.repo.Name()
+	released := c.releaseTags()
 	var branches, tags []refRow
 	for _, ref := range refs {
 		short := ref.Name().Short()
@@ -724,6 +730,9 @@ func (c *repoCtx) refs() {
 		case ref.IsBranch():
 			branches = append(branches, row)
 		case ref.IsTag():
+			if released[short] {
+				row.FilesURL = pageURL(name, "releases", "", "") + "#" + releaseAnchor(short)
+			}
 			tags = append(tags, row)
 		}
 	}

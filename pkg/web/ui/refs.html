@@ -18,7 +18,7 @@
 {{range .}}<tr>
 <td><a href="{{.TreeURL}}">{{.Name}}</a></td>
 <td class="nowrap"><code>{{.Short}}</code></td>
-<td class="nowrap"><a href="{{.LogURL}}">log</a></td>
+<td class="nowrap"><a href="{{.LogURL}}">log</a>{{with .FilesURL}} <a href="{{.}}">files</a>{{end}}</td>
 </tr>
 {{end}}</tbody>
 </table>

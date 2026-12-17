@@ -51,6 +51,10 @@ func uiOraclePaths(head string) []string {
 		"/%s/commit/" + head,
 		"/%s/commit/" + head[:8],
 		"/%s/refs",
+		"/%s/releases",
+		"/%s/Releases",
+		"/%s/releases/v1/f.txt",
+		"/%s/releases/v1/HEAD",
 		"/%s/nope",
 		"/%s/sub/tree",
 		"/%s/tree/tree/x",
@@ -60,7 +64,7 @@ func uiOraclePaths(head string) []string {
 }
 
 // ownerSkips are oracle paths that do not exist even for the owner.
-var ownerSkips = []string{"nope", "/sub/", "page=2", "tree/tree/x", "/login"}
+var ownerSkips = []string{"nope", "/sub/", "page=2", "tree/tree/x", "/login", "releases/v1"}
 
 // TestUIPrivateLooksMissing checks that, for every page and every kind of
 // caller who cannot read it, a private repository gets byte-for-byte the

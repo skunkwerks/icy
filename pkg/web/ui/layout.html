@@ -22,6 +22,7 @@
 <a href="{{.TabURL "tree"}}"{{if eq $.Tab "tree"}} class="on"{{end}}>tree</a>
 <a href="{{.TabURL "log"}}"{{if eq $.Tab "log"}} class="on"{{end}}>log</a>
 <a href="{{.TabURL "refs"}}"{{if eq $.Tab "refs"}} class="on"{{end}}>refs</a>
+{{if .Releases}}<a href="{{.TabURL "releases"}}"{{if eq $.Tab "releases"}} class="on"{{end}}>releases</a>{{end}}
 {{with .Rev}}<span class="rev">at <code>{{.}}</code></span>{{end}}
 </nav>
 {{end}}

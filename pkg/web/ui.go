@@ -45,6 +45,7 @@ import (
 //	GET  /{repo}/log?h=REV&page=N     commit log
 //	GET  /{repo}/commit/{id}          one commit with its diff
 //	GET  /{repo}/refs                 branches and tags
+//	GET  /{repo}/releases             release files, see release.go for the files
 //
 // REV is a branch, a tag or a commit id, and defaults to HEAD.
 //
@@ -69,7 +70,7 @@ type webUI struct {
 }
 
 // uiPages are the page templates, each rendered inside ui/layout.html.
-var uiPages = []string{"home", "summary", "tree", "blob", "log", "commit", "refs", "error"}
+var uiPages = []string{"home", "summary", "tree", "blob", "log", "commit", "refs", "releases", "error"}
 
 func newWebUI() *webUI {
 	css, err := fs.ReadFile(uiFS, "ui/style.css")
@@ -171,6 +172,8 @@ func (ui *webUI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		rc.commit(rest)
 	case "refs":
 		rc.refs()
+	case "releases":
+		rc.releases(rest)
 	default:
 		ui.renderNotFound(w, r)
 	}
