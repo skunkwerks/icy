@@ -9,6 +9,7 @@ A tasty, self-hostable Git server for the command line. 🍦
 - Easy to navigate TUI available over SSH
 - Clone repos over SSH, HTTP, or Git protocol
 - Git LFS support with both HTTP and SSH backends
+- Release files: attach build output to a tag, upload it from CI with a token
 - Manage repos with SSH
 - Create repos on demand with SSH or `git push`
 - Browse repos, files and commits with SSH-accessible UI
@@ -43,7 +44,7 @@ A [Docker image][docker] is also available.
 Make sure `git` is installed, then run `icy serve`. That’s it.
 
 This will create a `data` directory that will store all the repos, ssh keys,
-and database.
+and database. Release files are stored under `data/releases`.
 
 By default, program configuration is stored within the `data` directory. But,
 this can be overridden by setting a custom path to a config file with `ICY_CONFIG_LOCATION`
@@ -636,6 +637,7 @@ Available Commands:
   mirror       Set or get a repository mirror property
   private      Set or get a repository private property
   project-name Set or get the project name for a repository
+  release      Manage release files
   rename       Rename an existing repository
   tag          Manage repository tags
   tree         Print repository tree at path
@@ -814,6 +816,126 @@ ssh -p 23231 localhost repo create icecream --visibility private
 
 Use `repo branch` and `repo tag` to list, and delete branches or tags. You can
 also use `repo branch default` to set or get the repository default branch.
+
+### Releases
+
+A release is the set of files attached to one tag of a repository. CI
+builds from the tag and uploads the files over HTTP. Anyone who can read
+the repository can download them.
+
+Each file has one URL:
+
+```
+https://icy.example/<repo>/releases/<tag>/<file>
+```
+
+The tag may contain slashes, as in `release/1.0`. The file name is always
+the last part of the URL. `/<repo>/releases` in the web UI lists every
+release with its files, sizes and sha256 sums.
+
+Upload with an access token (see [HTTP](#http)), with `PUT`. The checksum
+header is optional. When it is sent, the upload is refused unless the
+bytes match:
+
+```sh
+curl -fsS -T icy-1.2.0.tar.gz \
+  -H "Authorization: token $ICY_TOKEN" \
+  -H "X-Checksum-Sha256: $(sha256 -q icy-1.2.0.tar.gz)" \
+  https://icy.example/myrepo/releases/v1.2.0/icy-1.2.0.tar.gz
+```
+
+The answer is `201 Created` with the download URL in `Location` and a JSON
+body with `tag`, `name`, `size`, `sha256` and `created_at`.
+
+Download it like any file. Private repositories need the token, public ones
+do not:
+
+```sh
+curl -fsSO https://icy.example/myrepo/releases/v1.2.0/icy-1.2.0.tar.gz
+curl -fsSO -H "Authorization: token $ICY_TOKEN" \
+  https://icy.example/private/releases/v1.2.0/icy-1.2.0.tar.gz
+```
+
+Downloads answer `Range` and `If-None-Match`, and carry the sha256 in `ETag`
+and in `X-Checksum-Sha256`. Every file is sent as
+`application/octet-stream` with `Content-Disposition: attachment`, so a
+browser saves it and never shows or runs it.
+
+List and delete over SSH:
+
+```sh
+# List every release file, or the files of one tag
+ssh -p 23231 localhost repo release list myrepo
+ssh -p 23231 localhost repo release list myrepo v1.2.0
+
+# Delete one file, or every file of a release. The tag stays.
+ssh -p 23231 localhost repo release delete myrepo v1.2.0 icy-1.2.0.tar.gz
+ssh -p 23231 localhost repo release delete myrepo v1.2.0
+```
+
+A single file can also be deleted over HTTP with
+`curl -X DELETE -H "Authorization: token $ICY_TOKEN" <file URL>`.
+
+#### Rules
+
+- The tag must exist in the repository when the file is uploaded. Only a
+  real tag counts, not a branch, `HEAD` or a commit id. A release whose
+  tag is deleted later keeps its files and can still be downloaded, but
+  takes no new ones.
+- Files are never overwritten. Uploading a name that exists gives `409`.
+  Delete it first, then upload again.
+- File names match `^[A-Za-z0-9][A-Za-z0-9._+~-]{0,254}$`.
+- Tags are 1 to 255 bytes, with no space, control character,
+  `~ ^ : ? * [ \`, `..` or `@{`. They do not start with `-` or `/`, do not
+  end with `/` or `.`, have no empty part, no part starting with `.` and no
+  part ending in `.lock`.
+- Writes take only the `Authorization` header: `token <token>`,
+  `Bearer <jwt>`, or basic auth with the token as user or password. The web
+  UI session cookie is never enough, and an anonymous caller can never
+  write, whatever `anon-access` says.
+- Writing needs `read-write` access or better on the repository.
+- `releases.max_file_size` in `config.yaml` caps the size of one file, 1
+  GiB by default, 0 for no limit. There is no limit per repository, so
+  only give write access to people and CI users you trust with the disk.
+
+To give CI a token that can only upload to one repository, make a user for
+CI, add it as a `read-write` collaborator on that one repository, and
+create the token as that user.
+
+Set `releases.enabled: false`, or `ICY_RELEASES_ENABLED=false`, to turn
+release files off. Every release URL then answers 404 and the web UI has no
+releases tab.
+
+#### Status codes
+
+| Situation | Answer |
+|---|---|
+| malformed URL, or releases turned off | 404 |
+| anonymous, keyless access off | 401 |
+| bad credentials | 403 |
+| repository missing or not readable, anonymous | 401 |
+| repository missing or not readable, signed in | 404 |
+| write, anonymous | 401 |
+| write, less than `read-write` | 403 |
+| no such tag, no such file | 404 |
+| file already exists | 409 |
+| empty body, malformed checksum | 400 |
+| over the size limit | 413 |
+| checksum does not match | 422 |
+
+A private repository you cannot read and a repository that does not exist
+answer the same, so the answers do not reveal which names exist.
+
+#### Not supported
+
+- tokens limited to one repository or to uploads only
+- release notes, drafts, prereleases, a "latest" alias
+- upload over SSH, resumable or multipart uploads
+- deleting a whole release over HTTP, since a tag can contain slashes and
+  the URL would read like a file (use `repo release delete` over SSH)
+- a webhook event for releases
+- a JSON listing API (use `repo release list` over SSH)
+- object storage, deduplication across files
 
 ### Repository Tree
 
@@ -1299,7 +1421,9 @@ needs no JavaScript and follows the browser's light or dark theme.
 - `/<repo>/blob/<path>` shows a file with syntax highlighting.
   `/<repo>/raw/<path>` downloads it.
 - `/<repo>/commit/<id>` shows one commit and its diff.
-- `/login`, `/logout`, `/style.css` and the icons are the server's own pages.
+- `/<repo>/releases` lists the release files, see [Releases](#releases).
+- `/login`, `/logout`, `/style.css`, `/favicon.ico`, `/favicon.svg` and
+  `/apple-touch-icon.png` are the server's own pages, at the root.
 
 ### Reserved names
 
@@ -1315,11 +1439,15 @@ in any letter case. So `login` and `Login/tools` are refused, but `team/login`
 is fine.
 
 A repository created before this rule keeps working over SSH, git over HTTP
-and in the TUI. The web UI does not show it, and the server logs a warning
-for it at startup. Rename it to show it in the web UI.
+and in the TUI. The web UI does not show it, it has no release files, and the
+server logs a warning for it at startup. Rename it to show it in the web UI.
+For a name with a `releases` segment, such as `team/releases`, use the `.git`
+suffix to clone it over HTTP: without it the URL reads as a release file.
 
 Git requests win over web pages. A file whose path ends like a git request,
 such as `HEAD` or `info/refs`, cannot be shown in the web UI.
+Release file URLs come before git requests, so `/<repo>/releases/v1/HEAD`
+is a release file.
 
 Set `web.owner` and `web.description` in `config.yaml` to fill in the front
 page. Set `web.enabled: false`, or `ICY_WEB_ENABLED=false`, to turn the web UI
@@ -1423,6 +1551,17 @@ If you’re curious about the inner workings of this problem have a look at:
 - https://github.com/golang/go/issues/37278
 - https://go-review.googlesource.com/c/crypto/+/220037
 - https://github.com/golang/crypto/pull/197
+
+## Upgrading
+
+- New repositories cannot be named `releases` or have a `releases` segment,
+  and cannot start with `login`, `logout`, `style.css`, `favicon.ico`,
+  `favicon.svg` or `apple-touch-icon.png`. `login` is a plausible repository
+  name, so check your list before you upgrade. Existing repositories with
+  such names keep git and SSH access but lose their web pages. The server
+  logs a warning for each at startup.
+- A proxy in front of Icy with rules on root paths such as `/login` needs
+  updating.
 
 ## Contributing
 
