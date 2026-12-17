@@ -166,6 +166,16 @@ type LFSConfig struct {
 	SSHEnabled bool `env:"SSH_ENABLED" yaml:"ssh_enabled"`
 }
 
+// ReleasesConfig is the configuration for release files.
+type ReleasesConfig struct {
+	// Enabled is whether release files can be uploaded and downloaded.
+	Enabled bool `env:"ENABLED" yaml:"enabled"`
+
+	// MaxFileSize is the largest release file accepted, in bytes. 0 means
+	// no limit.
+	MaxFileSize int64 `env:"MAX_FILE_SIZE" yaml:"max_file_size"`
+}
+
 // JobsConfig is the configuration for cron jobs.
 type JobsConfig struct {
 	MirrorPull string `env:"MIRROR_PULL" yaml:"mirror_pull"`
@@ -231,6 +241,9 @@ type Config struct {
 
 	// LFS is the configuration for Git LFS.
 	LFS LFSConfig `envPrefix:"LFS_" yaml:"lfs"`
+
+	// Releases is the configuration for release files.
+	Releases ReleasesConfig `envPrefix:"RELEASES_" yaml:"releases"`
 
 	// Jobs is the configuration for cron jobs
 	Jobs JobsConfig `envPrefix:"JOBS_" yaml:"jobs"`
@@ -327,6 +340,8 @@ func (c *Config) Environ() []string {
 		fmt.Sprintf("ICY_DB_DATA_SOURCE=%s", c.DB.DataSource),
 		fmt.Sprintf("ICY_LFS_ENABLED=%t", c.LFS.Enabled),
 		fmt.Sprintf("ICY_LFS_SSH_ENABLED=%t", c.LFS.SSHEnabled),
+		fmt.Sprintf("ICY_RELEASES_ENABLED=%t", c.Releases.Enabled),
+		fmt.Sprintf("ICY_RELEASES_MAX_FILE_SIZE=%d", c.Releases.MaxFileSize),
 		fmt.Sprintf("ICY_JOBS_MIRROR_PULL=%s", c.Jobs.MirrorPull),
 		fmt.Sprintf("ICY_WEB_ENABLED=%t", c.Web.Enabled),
 		fmt.Sprintf("ICY_WEB_OWNER=%s", c.Web.Owner),
@@ -521,6 +536,10 @@ func DefaultConfig() *Config {
 			Enabled:    true,
 			SSHEnabled: false,
 		},
+		Releases: ReleasesConfig{
+			Enabled:     true,
+			MaxFileSize: 1 << 30, // 1 GiB
+		},
 		Jobs: JobsConfig{
 			MirrorPull: "@every 10m",
 		},
@@ -589,6 +608,10 @@ func (c *Config) Validate() error {
 
 	if err := c.Webhook.validate(); err != nil {
 		return err
+	}
+
+	if c.Releases.MaxFileSize < 0 {
+		return fmt.Errorf("releases.max_file_size: must be 0 or more, got %d", c.Releases.MaxFileSize)
 	}
 
 	if c.HTTP.TLSKeyPath != "" && !filepath.IsAbs(c.HTTP.TLSKeyPath) {

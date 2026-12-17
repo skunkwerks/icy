@@ -166,6 +166,13 @@ lfs:
   # Enable Git SSH transfer.
   ssh_enabled: {{ .LFS.SSHEnabled }}
 
+# Release files, attached to a tag and uploaded over HTTP.
+releases:
+  # Enable release file storage.
+  enabled: {{ .Releases.Enabled }}
+  # Largest release file accepted, in bytes. 0 means no limit.
+  max_file_size: {{ .Releases.MaxFileSize }}
+
 # The read-only web UI, served by the HTTP server.
 web:
   # Enable the web UI.

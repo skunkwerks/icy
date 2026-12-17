@@ -377,3 +377,76 @@ func TestWebhookConfigFileRoundTrip(t *testing.T) {
 		t.Errorf("round trip lost webhook config: %+v", got.Webhook)
 	}
 }
+
+func TestReleasesDefaults(t *testing.T) {
+	cfg := DefaultConfig()
+	if !cfg.Releases.Enabled || cfg.Releases.MaxFileSize != 1073741824 {
+		t.Errorf("default releases config = %+v", cfg.Releases)
+	}
+}
+
+func TestParseReleasesEnv(t *testing.T) {
+	t.Setenv("ICY_DATA_PATH", t.TempDir())
+	t.Setenv("ICY_RELEASES_ENABLED", "false")
+	t.Setenv("ICY_RELEASES_MAX_FILE_SIZE", "1000")
+	cfg := DefaultConfig()
+	if err := cfg.ParseEnv(); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Releases.Enabled || cfg.Releases.MaxFileSize != 1000 {
+		t.Errorf("releases config = %+v", cfg.Releases)
+	}
+
+	// The environment the server hands to hooks reads back the same.
+	env := cfg.Environ()
+	for _, want := range []string{"ICY_RELEASES_ENABLED=false", "ICY_RELEASES_MAX_FILE_SIZE=1000"} {
+		if !slices.Contains(env, want) {
+			t.Errorf("Environ() missing %q", want)
+		}
+	}
+}
+
+func TestParseReleasesFromFile(t *testing.T) {
+	is := is.New(t)
+	t.Setenv("ICY_CONFIG_LOCATION", "testdata/config_releases.yaml")
+	t.Setenv("ICY_DATA_PATH", t.TempDir())
+	cfg := DefaultConfig()
+	is.NoErr(cfg.Parse())
+	is.Equal(cfg.Releases.Enabled, false)
+	is.Equal(cfg.Releases.MaxFileSize, int64(2048))
+}
+
+func TestValidateRejectsNegativeReleaseSize(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.DataPath = t.TempDir()
+	cfg.Releases.MaxFileSize = -1
+	if err := cfg.Validate(); err == nil {
+		t.Error("Validate() accepted a negative releases.max_file_size")
+	}
+	cfg = DefaultConfig()
+	cfg.DataPath = t.TempDir()
+	cfg.Releases.MaxFileSize = 0
+	if err := cfg.Validate(); err != nil {
+		t.Errorf("Validate() refused max_file_size 0: %v", err)
+	}
+}
+
+func TestReleasesConfigFileRoundTrip(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.DataPath = t.TempDir()
+	cfg.Releases.Enabled = false
+	cfg.Releases.MaxFileSize = 4096
+	path := filepath.Join(cfg.DataPath, "config.yaml")
+	if err := writeConfig(cfg, path); err != nil {
+		t.Fatal(err)
+	}
+
+	got := DefaultConfig()
+	got.DataPath = cfg.DataPath
+	if err := parseFile(got, path); err != nil {
+		t.Fatal(err)
+	}
+	if got.Releases != cfg.Releases {
+		t.Errorf("round trip lost releases config: %+v", got.Releases)
+	}
+}

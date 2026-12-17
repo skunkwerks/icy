@@ -225,6 +225,13 @@ lfs:
   # Enable Git SSH transfer.
   ssh_enabled: false
 
+# Release files, attached to a tag and uploaded over HTTP.
+releases:
+  # Enable release file storage.
+  enabled: true
+  # Largest release file accepted, in bytes. 0 means no limit.
+  max_file_size: 1073741824
+
 # The read-only web UI, served by the HTTP server.
 web:
   # Enable the web UI.
@@ -288,6 +295,8 @@ name all in uppercase. Here are some examples:
 - `ICY_ANON_ACCESS`: Overrides the `anon-access` setting (see [Authentication](#authentication))
 - `ICY_ALLOW_KEYLESS`: Overrides the `allow-keyless` setting (see [Authentication](#authentication))
 - `ICY_DEFAULT_REPO`: Repository name to create on boot if missing
+- `ICY_RELEASES_ENABLED`: Turn release files on or off (see [Releases](#releases))
+- `ICY_RELEASES_MAX_FILE_SIZE`: Largest release file accepted, in bytes, 0 for no limit
 - `ICY_STATE_SOURCE`: Where users, repositories and access come from, `db` or `config` (see [Users and Repositories in config.yaml](#users-and-repositories-in-configyaml))
 
 #### Database Configuration

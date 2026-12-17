@@ -1,0 +1,6 @@
+# Icy Server configurations
+
+name: "Test server name"
+releases:
+  enabled: false
+  max_file_size: 2048
