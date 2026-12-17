@@ -63,8 +63,10 @@ func (b *Backend) CreateWebhook(ctx context.Context, repo proto.Repository, url 
 		}
 	}
 
-	return dbx.TransactionContext(ctx, func(tx *db.Tx) error {
-		lastID, err := datastore.CreateWebhook(ctx, tx, repo.ID(), url, secret, int(contentType), active)
+	var lastID int64
+	if err := dbx.TransactionContext(ctx, func(tx *db.Tx) error {
+		var err error
+		lastID, err = datastore.CreateWebhook(ctx, tx, repo.ID(), url, secret, int(contentType), active)
 		if err != nil {
 			return db.WrapError(err)
 		}
@@ -87,7 +89,35 @@ func (b *Backend) CreateWebhook(ctx context.Context, repo proto.Repository, url 
 		}
 
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+
+	if sealed != "" {
+		return b.resealIfKeyChanged(ctx, repo.ID(), lastID, *opts.BearerToken, sealed)
+	}
+	return nil
+}
+
+// resealIfKeyChanged seals a token that was just stored again, if the
+// secrets key on disk can no longer open it. That happens when the key is
+// rotated after the token was sealed and before it was stored. A rotation
+// catches the tokens stored before it replaces the key file, and this
+// catches the ones stored after, see RotateSecretsKey.
+func (b *Backend) resealIfKeyChanged(ctx context.Context, repoID, id int64, token, sealed string) error {
+	key, err := secrets.LoadKey(b.secretsKeyPath())
+	if err != nil {
+		b.logger.Error("cannot read the secrets key", "err", err)
+		return errors.New("the bearer token is stored, but the server's secrets key is not readable")
+	}
+	if _, err := secrets.Decrypt(key, sealed); err == nil {
+		return nil
+	}
+	resealed, err := secrets.Encrypt(key, []byte(token))
+	if err != nil {
+		return err //nolint:wrapcheck
+	}
+	return db.WrapError(store.FromContext(ctx).UpdateWebhookBearerToken(ctx, db.FromContext(ctx), repoID, id, resealed))
 }
 
 // sealBearerToken checks that token may be sent to url and encrypts it
@@ -223,7 +253,7 @@ func (b *Backend) UpdateWebhook(ctx context.Context, repo proto.Repository, id i
 		}
 	}
 
-	return dbx.TransactionContext(ctx, func(tx *db.Tx) error {
+	if err := dbx.TransactionContext(ctx, func(tx *db.Tx) error {
 		if err := datastore.UpdateWebhookByID(ctx, tx, repo.ID(), id, url, secret, int(contentType), active); err != nil {
 			return db.WrapError(err)
 		}
@@ -280,7 +310,14 @@ func (b *Backend) UpdateWebhook(ctx context.Context, repo proto.Repository, id i
 		}
 
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+
+	if opts.BearerToken != nil && *opts.BearerToken != "" {
+		return b.resealIfKeyChanged(ctx, repo.ID(), id, *opts.BearerToken, sealed)
+	}
+	return nil
 }
 
 // DeleteWebhook deletes a webhook for a repository.

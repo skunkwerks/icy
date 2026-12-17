@@ -63,6 +63,11 @@ func (b *Backend) EnsureSecretsKey(ctx context.Context) error {
 // RotateSecretsKey seals every webhook bearer token with a new key, in one
 // transaction, and then replaces the key file. It returns how many tokens it
 // sealed again.
+//
+// The server should be stopped first. If it is not, it can store a token
+// while this runs, sealed with the old key. A second pass after the key
+// file is replaced seals those again. The server does the same for a token
+// that it stores after that, see resealIfKeyChanged.
 func (b *Backend) RotateSecretsKey(ctx context.Context) (int, error) {
 	path := b.secretsKeyPath()
 	oldKey, err := secrets.LoadKey(path)
@@ -81,13 +86,38 @@ func (b *Backend) RotateSecretsKey(ctx context.Context) (int, error) {
 		return 0, err //nolint:wrapcheck
 	}
 
+	n, err := b.resealTokens(ctx, oldKey, newKey)
+	if err != nil {
+		os.Remove(next) //nolint:errcheck
+		return 0, err
+	}
+
+	if err := os.Rename(next, path); err != nil {
+		return n, fmt.Errorf("tokens are sealed with the new key in %s, move it to %s: %w", next, path, err)
+	}
+
+	late, err := b.resealTokens(ctx, oldKey, newKey)
+	if err != nil {
+		return n, fmt.Errorf("the key is replaced, but a token stored during the rotation is still sealed with the old one: %w", err)
+	}
+	return n + late, nil
+}
+
+// resealTokens seals with newKey every bearer token that newKey cannot
+// open yet, in one transaction. It returns how many it sealed. A token that
+// oldKey cannot open either stops it, and nothing is changed.
+func (b *Backend) resealTokens(ctx context.Context, oldKey, newKey []byte) (int, error) {
 	n := 0
-	err = b.db.TransactionContext(ctx, func(tx *db.Tx) error {
+	err := b.db.TransactionContext(ctx, func(tx *db.Tx) error {
+		n = 0
 		hooks, err := b.store.ListWebhooksWithBearerToken(ctx, tx)
 		if err != nil {
 			return db.WrapError(err)
 		}
 		for _, h := range hooks {
+			if _, err := secrets.Decrypt(newKey, h.BearerToken); err == nil {
+				continue
+			}
 			token, err := secrets.Decrypt(oldKey, h.BearerToken)
 			if err != nil {
 				return fmt.Errorf("webhook %d: %w", h.ID, err)
@@ -99,17 +129,9 @@ func (b *Backend) RotateSecretsKey(ctx context.Context) (int, error) {
 			if err := b.store.UpdateWebhookBearerToken(ctx, tx, h.RepoID, h.ID, sealed); err != nil {
 				return db.WrapError(err)
 			}
+			n++
 		}
-		n = len(hooks)
 		return nil
 	})
-	if err != nil {
-		os.Remove(next) //nolint:errcheck
-		return 0, err
-	}
-
-	if err := os.Rename(next, path); err != nil {
-		return n, fmt.Errorf("tokens are sealed with the new key in %s, move it to %s: %w", next, path, err)
-	}
-	return n, nil
+	return n, err
 }
