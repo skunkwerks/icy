@@ -623,6 +623,8 @@ func cmdCurl(ts *testscript.TestScript, neg bool, args []string) {
 	var headers []string
 	var data string
 	var jarName string
+	var uploadFile string
+	var status bool
 	method := http.MethodGet
 
 	cmd := &cobra.Command{
@@ -634,6 +636,19 @@ func cmdCurl(ts *testscript.TestScript, neg bool, args []string) {
 				return err
 			}
 
+			// -T sends a file as the body, with PUT unless -X says
+			// otherwise, as curl does.
+			if uploadFile != "" {
+				b, err := os.ReadFile(ts.MkAbs(uploadFile))
+				if err != nil {
+					return err
+				}
+				data = string(b)
+				if !cmd.Flags().Changed("request") {
+					method = http.MethodPut
+				}
+			}
+
 			req, err := http.NewRequest(method, url.String(), nil) //nolint:noctx
 			if err != nil {
 				return err
@@ -641,6 +656,7 @@ func cmdCurl(ts *testscript.TestScript, neg bool, args []string) {
 
 			if data != "" {
 				req.Body = io.NopCloser(strings.NewReader(data))
+				req.ContentLength = int64(len(data))
 			}
 
 			if verbose {
@@ -693,6 +709,9 @@ func cmdCurl(ts *testscript.TestScript, neg bool, args []string) {
 				return err
 			}
 
+			if status {
+				cmd.Printf("HTTP %d\n", resp.StatusCode)
+			}
 			cmd.Print(string(buf))
 
 			return nil
@@ -708,6 +727,8 @@ func cmdCurl(ts *testscript.TestScript, neg bool, args []string) {
 	cmd.Flags().StringVarP(&method, "request", "X", method, "HTTP method")
 	cmd.Flags().StringVarP(&data, "data", "d", data, "HTTP data")
 	cmd.Flags().StringVar(&jarName, "jar", "", "keep cookies in the named jar across curl calls")
+	cmd.Flags().StringVarP(&uploadFile, "upload-file", "T", "", "send this file as the body, with PUT by default")
+	cmd.Flags().BoolVar(&status, "status", false, "print the HTTP status as a first line, HTTP <code>")
 
 	check(ts, cmd.Execute(), neg)
 }

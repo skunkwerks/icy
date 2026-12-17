@@ -1,0 +1,126 @@
+# vi: set ft=conf
+
+# start icy serve
+exec icy serve &
+# wait for SSH server to start
+ensureserverrunning SSH_PORT
+
+# "releases" and the server pages cannot name a repository
+! icy repo create releases
+stderr 'reserved'
+! icy repo create team/releases
+stderr 'reserved'
+! icy repo create login
+stderr 'reserved'
+
+# a repository with a tag, user1 may write to it, the attacker may not
+icy user create user1 --key "$USER1_AUTHORIZED_KEY"
+icy user create attacker --key "$ATTACKER_AUTHORIZED_KEY"
+icy repo create app
+icy repo collab add app user1 read-write
+git clone ssh://localhost:$SSH_PORT/app app
+mkfile ./app/README.md '# app'
+git -C app add -A
+git -C app commit -m 'first'
+git -C app tag v1.0
+git -C app push origin HEAD
+git -C app push origin v1.0
+
+# access tokens for the CI user and for the attacker
+uicy token create ci
+cp stdout ci.txt
+envfile TOKEN=ci.txt
+attackicy token create evil
+cp stdout evil.txt
+envfile EVIL=evil.txt
+
+# upload with the token
+mkfile artefact.bin 'release bytes'
+curl --status -T artefact.bin -H 'Authorization: token '$TOKEN http://localhost:$HTTP_PORT/app/releases/v1.0/app-1.0.tar.gz
+stdout '^HTTP 201$'
+stdout '"name":"app-1.0.tar.gz"'
+stdout '"tag":"v1.0"'
+stdout '"size":13'
+
+# download and compare
+curl http://localhost:$HTTP_PORT/app/releases/v1.0/app-1.0.tar.gz
+cmp stdout artefact.bin
+
+# a second upload of the same name is refused
+mkfile other.bin 'other bytes'
+curl --status -T other.bin -H 'Authorization: token '$TOKEN http://localhost:$HTTP_PORT/app/releases/v1.0/app-1.0.tar.gz
+stdout '^HTTP 409$'
+curl http://localhost:$HTTP_PORT/app/releases/v1.0/app-1.0.tar.gz
+cmp stdout artefact.bin
+
+# a checksum that does not match is refused
+curl --status -T other.bin -H 'Authorization: token '$TOKEN -H 'X-Checksum-Sha256: 0000000000000000000000000000000000000000000000000000000000000000' http://localhost:$HTTP_PORT/app/releases/v1.0/other.bin
+stdout '^HTTP 422$'
+
+# a tag that does not exist, and a branch, are not releases
+curl --status -T other.bin -H 'Authorization: token '$TOKEN http://localhost:$HTTP_PORT/app/releases/v9/other.bin
+stdout '^HTTP 404$'
+stdout 'no such tag'
+curl --status -T other.bin -H 'Authorization: token '$TOKEN http://localhost:$HTTP_PORT/app/releases/main/other.bin
+stdout '^HTTP 404$'
+
+# upload without a token, or with another user's token, is refused
+curl --status -T other.bin http://localhost:$HTTP_PORT/app/releases/v1.0/other.bin
+stdout '^HTTP 401$'
+curl --status -T other.bin -H 'Authorization: token '$EVIL http://localhost:$HTTP_PORT/app/releases/v1.0/other.bin
+stdout '^HTTP 403$'
+curl --status -X DELETE -H 'Authorization: token '$EVIL http://localhost:$HTTP_PORT/app/releases/v1.0/app-1.0.tar.gz
+stdout '^HTTP 403$'
+
+# list over ssh
+curl --status -T other.bin -H 'Authorization: token '$TOKEN http://localhost:$HTTP_PORT/app/releases/v1.0/notes.txt
+stdout '^HTTP 201$'
+uicy repo release list app
+stdout 'app-1.0.tar.gz'
+stdout 'notes.txt'
+stdout 'v1.0'
+attackicy repo release list app v1.0
+stdout 'app-1.0.tar.gz'
+! attackicy repo release delete app v1.0
+stderr 'unauthorized'
+
+# the web UI lists them
+curl http://localhost:$HTTP_PORT/app/releases
+stdout 'href="/app/releases/v1.0/app-1.0.tar.gz"'
+curl http://localhost:$HTTP_PORT/app/refs
+stdout '>files</a>'
+
+# a private repository needs the token to download
+icy repo private app true
+curl --status http://localhost:$HTTP_PORT/app/releases/v1.0/app-1.0.tar.gz
+stdout '^HTTP 401$'
+curl --status -H 'Authorization: token '$EVIL http://localhost:$HTTP_PORT/app/releases/v1.0/app-1.0.tar.gz
+stdout '^HTTP 404$'
+curl -H 'Authorization: token '$TOKEN http://localhost:$HTTP_PORT/app/releases/v1.0/app-1.0.tar.gz
+cmp stdout artefact.bin
+! attackicy repo release list app
+stderr 'repository not found'
+
+# delete a file over http
+curl --status -X DELETE -H 'Authorization: token '$TOKEN http://localhost:$HTTP_PORT/app/releases/v1.0/notes.txt
+stdout '^HTTP 204$'
+curl --status -H 'Authorization: token '$TOKEN http://localhost:$HTTP_PORT/app/releases/v1.0/notes.txt
+stdout '^HTTP 404$'
+
+# delete a whole release over ssh, the tag stays
+uicy repo release delete app v1.0
+uicy repo release list app
+stdout 'No release files found'
+uicy repo tag list app
+stdout 'v1.0'
+
+# upload again, then delete the repository, which removes the files
+curl --status -T artefact.bin -H 'Authorization: token '$TOKEN http://localhost:$HTTP_PORT/app/releases/v1.0/again.bin
+stdout '^HTTP 201$'
+exists $DATA_PATH/releases/1/objects
+icy repo delete app
+! exists $DATA_PATH/releases/1
+
+# stop the server
+[windows] stopserver
+[windows] ! stderr .
