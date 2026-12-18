@@ -20,7 +20,7 @@ stderr 'Created repository repo-ci.*'
 
 # the allowed address is accepted
 new-local-webhook WH_LOCAL hooks.log
-icy repo webhook create repo-ci $WH_LOCAL -e push -e branch_tag_create --secret s3cret
+icy -stdin secret.txt repo webhook create repo-ci $WH_LOCAL -e push -e branch_tag_create --secret-stdin
 icy repo webhook list repo-ci
 stdout '1.*127.0.0.1.*'
 
@@ -41,3 +41,6 @@ stdout '^branch_tag_create [0-9a-f-]{36}$'
 # stop the server
 [windows] stopserver
 [windows] ! stderr .
+
+-- secret.txt --
+s3cret

@@ -94,7 +94,7 @@ func webhookListCommand() *cobra.Command {
 
 func webhookCreateCommand() *cobra.Command {
 	var events []string
-	var secret string
+	var secretStdin bool
 	var active bool
 	var contentType string
 	var format string
@@ -143,6 +143,12 @@ func webhookCreateCommand() *cobra.Command {
 				}
 				opts.BearerToken = &token
 			}
+			secret := ""
+			if secretStdin {
+				if secret, err = readSecret(cmd); err != nil {
+					return err
+				}
+			}
 
 			url := utils.Sanitize(args[1])
 			return be.CreateWebhook(ctx, repo, strings.TrimSpace(url), ct, secret, evs, active, opts)
@@ -150,11 +156,13 @@ func webhookCreateCommand() *cobra.Command {
 	}
 
 	cmd.Flags().StringSliceVarP(&events, "events", "e", nil, fmt.Sprintf("events to trigger the webhook, available events are (%s)", strings.Join(webhookEvents, ", ")))
-	cmd.Flags().StringVarP(&secret, "secret", "s", "", "secret to sign the webhook payload")
+	cmd.Flags().BoolVar(&secretStdin, "secret-stdin", false, "read the secret that signs the webhook payload from stdin")
 	cmd.Flags().BoolVarP(&active, "active", "a", true, "whether the webhook is active")
 	cmd.Flags().StringVarP(&contentType, "content-type", "c", "json", "content type of the webhook payload, can be either `json` or `form`")
 	cmd.Flags().StringVar(&format, "format", "icy", "payload format, can be either `icy` or `buildkite`")
 	cmd.Flags().BoolVar(&bearerStdin, "bearer-stdin", false, "read a bearer token from stdin and send it in the Authorization header (server admins only)")
+	// There is one stdin. Set the other with webhook update.
+	cmd.MarkFlagsMutuallyExclusive("secret-stdin", "bearer-stdin")
 
 	return cmd
 }
@@ -187,7 +195,8 @@ func webhookDeleteCommand() *cobra.Command {
 
 func webhookUpdateCommand() *cobra.Command {
 	var events []string
-	var secret string
+	var secretStdin bool
+	var noSecret bool
 	var active string
 	var contentType string
 	var url string
@@ -228,8 +237,13 @@ func webhookUpdateCommand() *cobra.Command {
 			}
 
 			newSecret := wh.Secret
-			if secret != "" {
-				newSecret = secret
+			switch {
+			case secretStdin:
+				if newSecret, err = readSecret(cmd); err != nil {
+					return err
+				}
+			case noSecret:
+				newSecret = ""
 			}
 
 			newActive := wh.Active
@@ -296,7 +310,8 @@ func webhookUpdateCommand() *cobra.Command {
 	}
 
 	cmd.Flags().StringSliceVarP(&events, "events", "e", nil, fmt.Sprintf("events to trigger the webhook, available events are (%s)", strings.Join(webhookEvents, ", ")))
-	cmd.Flags().StringVarP(&secret, "secret", "s", "", "secret to sign the webhook payload")
+	cmd.Flags().BoolVar(&secretStdin, "secret-stdin", false, "read a new secret that signs the webhook payload from stdin")
+	cmd.Flags().BoolVar(&noSecret, "no-secret", false, "remove the secret, so that the payload is not signed")
 	cmd.Flags().StringVarP(&active, "active", "a", "", "whether the webhook is active")
 	cmd.Flags().StringVarP(&contentType, "content-type", "c", "", "content type of the webhook payload, can be either `json` or `form`")
 	cmd.Flags().StringVarP(&url, "url", "u", "", "webhook URL")
@@ -304,6 +319,9 @@ func webhookUpdateCommand() *cobra.Command {
 	cmd.Flags().BoolVar(&bearerStdin, "bearer-stdin", false, "read a new bearer token from stdin (server admins only)")
 	cmd.Flags().BoolVar(&noBearer, "no-bearer", false, "remove the bearer token (server admins only)")
 	cmd.MarkFlagsMutuallyExclusive("bearer-stdin", "no-bearer")
+	cmd.MarkFlagsMutuallyExclusive("secret-stdin", "no-secret")
+	// There is one stdin.
+	cmd.MarkFlagsMutuallyExclusive("secret-stdin", "bearer-stdin")
 
 	return cmd
 }
@@ -345,6 +363,28 @@ func displayURL(raw string) string {
 		return utils.Sanitize(raw)
 	}
 	return utils.Sanitize(u.Redacted())
+}
+
+// maxSecretInput caps how much of stdin is read for a signing secret.
+const maxSecretInput = 8 << 10
+
+// readSecret reads the secret that signs a webhook payload from the
+// command's stdin, so that it never shows up in argv, shell history or
+// logs. One trailing newline is trimmed.
+func readSecret(cmd *cobra.Command) (string, error) {
+	b, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), maxSecretInput+1))
+	if err != nil {
+		return "", fmt.Errorf("read secret: %w", err)
+	}
+	if len(b) > maxSecretInput {
+		return "", webhook.ErrInvalidSecret
+	}
+	secret := strings.TrimSuffix(string(b), "\n")
+	secret = strings.TrimSuffix(secret, "\r")
+	if err := webhook.ValidateSecret(secret); err != nil {
+		return "", err //nolint:wrapcheck
+	}
+	return secret, nil
 }
 
 // webhookAuth describes a webhook's authentication without showing it.

@@ -223,3 +223,69 @@ func TestWebhookBuildkiteFormat(t *testing.T) {
 	is.NoErr(err)
 	is.True(strings.Contains(out, "Format: buildkite"))
 }
+
+// TestWebhookSecretFromStdinOnly checks that the secret that signs a
+// webhook is read from stdin and cannot be given on the command line, where
+// it would end up in shell history and process lists.
+func TestWebhookSecretFromStdinOnly(t *testing.T) {
+	is := is.New(t)
+	ctx, be := newWebhookTestContext(t)
+	ownerCtx := withUser(t, ctx, be, "owner", false)
+	owner := proto.UserFromContext(ownerCtx)
+	repo, err := be.CreateRepository(ownerCtx, "app", owner, proto.RepositoryOptions{})
+	is.NoErr(err)
+	const hookURL = "https://1.1.1.1/hook"
+
+	// The old flag is gone, in both spellings.
+	for _, flag := range [][]string{{"--secret", "s3cret"}, {"-s", "s3cret"}, {"--secret=s3cret"}} {
+		args := append([]string{"webhook", "create", "app", hookURL, "-e", "push"}, flag...)
+		_, err = runRepoStdin(t, ownerCtx, "", args...)
+		is.True(err != nil)
+	}
+	hooks, err := be.ListWebhooks(ctx, repo)
+	is.NoErr(err)
+	is.Equal(len(hooks), 0)
+
+	// A repo admin sets it from stdin. One trailing newline is trimmed.
+	_, err = runRepoStdin(t, ownerCtx, "s3cret with a space\n", "webhook", "create", "app", hookURL, "-e", "push", "--secret-stdin")
+	is.NoErr(err)
+	hooks, err = be.ListWebhooks(ctx, repo)
+	is.NoErr(err)
+	is.Equal(len(hooks), 1)
+	id := hooks[0].ID
+	is.Equal(storedWebhook(t, ctx, repo, id).Secret, "s3cret with a space")
+
+	// An update that does not name the secret keeps it.
+	_, err = runRepoStdin(t, ownerCtx, "", "webhook", "update", "app", "1", "--active", "false")
+	is.NoErr(err)
+	is.Equal(storedWebhook(t, ctx, repo, id).Secret, "s3cret with a space")
+
+	// It can be replaced, and it can be removed.
+	_, err = runRepoStdin(t, ownerCtx, "next\r\n", "webhook", "update", "app", "1", "--secret-stdin")
+	is.NoErr(err)
+	is.Equal(storedWebhook(t, ctx, repo, id).Secret, "next")
+	_, err = runRepoStdin(t, ownerCtx, "", "webhook", "update", "app", "1", "--no-secret")
+	is.NoErr(err)
+	is.Equal(storedWebhook(t, ctx, repo, id).Secret, "")
+
+	// Refused: nothing on stdin, a control character, too long, and two
+	// flags that cannot go together.
+	for name, tc := range map[string]struct {
+		stdin string
+		args  []string
+	}{
+		"empty":          {"", []string{"--secret-stdin"}},
+		"only a newline": {"\n", []string{"--secret-stdin"}},
+		"control":        {"a\x00b", []string{"--secret-stdin"}},
+		"two lines":      {"a\nb\n", []string{"--secret-stdin"}},
+		"too long":       {strings.Repeat("a", 4097), []string{"--secret-stdin"}},
+		"with no-secret": {"x", []string{"--secret-stdin", "--no-secret"}},
+		"with bearer":    {"x", []string{"--secret-stdin", "--bearer-stdin"}},
+	} {
+		args := append([]string{"webhook", "update", "app", "1"}, tc.args...)
+		if _, err := runRepoStdin(t, ownerCtx, tc.stdin, args...); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	is.Equal(storedWebhook(t, ctx, repo, id).Secret, "")
+}

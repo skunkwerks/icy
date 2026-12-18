@@ -1025,9 +1025,9 @@ repository. Repo admins manage them with the `repo webhook` command. Use
 `ssh -p 23231 localhost repo webhook help` for the full list of flags.
 
 ```sh
-# Send push events to a CI server, signed with a secret
-ssh -p 23231 localhost repo webhook create icy https://ci.example.com/hook \
-  -e push -e branch_tag_create --secret 's3cret'
+# Send push events to a CI server, signed with a secret read from stdin
+printf '%s' "$WEBHOOK_SECRET" | ssh -p 23231 localhost repo webhook create icy \
+  https://ci.example.com/hook -e push -e branch_tag_create --secret-stdin
 
 # List webhooks and their IDs, or show one in full
 ssh -p 23231 localhost repo webhook list icy
@@ -1139,7 +1139,10 @@ This stops a retry from starting a second build.
 
 #### Checking the signature
 
-When the webhook has a secret, Icy signs the raw request body with
+Any admin of the repository can give a webhook a secret, with
+`--secret-stdin` on `create` or `update`. It is 1 to 4096 bytes of text with
+no control characters. `update --no-secret` removes it. The secret is never
+sent. When the webhook has a secret, Icy signs the raw request body with
 HMAC-SHA256 and that secret. Compute the same HMAC over the bytes you
 received, before any JSON parsing, and compare it with the header. Reject
 the request if they differ.
@@ -1335,12 +1338,16 @@ If the key is lost, clear each token with `--no-bearer`, start Icy with a
 new key, and set the tokens again. A key that is not 32 bytes in base64
 stops Icy at start.
 
-Only bearer tokens are encrypted. The webhook URL and the `--secret` that
-signs the payload are stored as you give them, and `--secret` is passed on
-the command line. The commands hide a password in a URL such as
-`https://user:password@host/` when they print it. They cannot hide a secret
-in the query string, and every admin of the repository can read the URL.
-Put a secret in a bearer token where the receiver accepts one.
+Only bearer tokens are encrypted. The webhook URL and the secret that signs
+the payload are stored as you give them. A token and a signing secret are
+both read from stdin, so that they do not end up in shell history or in a
+process list. The server log shows the name of an ssh command and of its
+flags, and masks every argument.
+
+The commands hide a password in a URL such as `https://user:password@host/`
+when they print it. They cannot hide a secret in the query string, and
+every admin of the repository can read the URL. Put a secret in a bearer
+token where the receiver accepts one.
 
 To change the key:
 
@@ -1428,8 +1435,8 @@ Store the token and a webhook secret on the CI server. Then add the
 webhook:
 
 ```sh
-ssh -p 23231 localhost repo webhook create app http://10.0.10.5:8080/hook \
-  -e push --secret "$WEBHOOK_SECRET"
+printf '%s' "$WEBHOOK_SECRET" | ssh -p 23231 localhost repo webhook create app \
+  http://10.0.10.5:8080/hook -e push --secret-stdin
 ```
 
 On the CI server, a small receiver checks the signature, answers at once,
