@@ -19,12 +19,17 @@ func TestMaskedCommand(t *testing.T) {
 		want string
 	}{
 		{
-			"repo webhook create icy https://ci:hunter2@ci.example.com/hook -e push --secret s3cret",
-			"repo webhook create *** *** -e *** --secret ***",
+			"repo webhook create icy https://ci:hunter2@ci.example.com/hook -e push --secret-stdin",
+			"repo webhook create *** *** -e *** --secret-stdin",
 		},
 		{
-			"repo webhook update icy 1 --secret=s3cret -ss3cret --active=false",
-			"repo webhook update *** *** --secret=*** -s*** --active=***",
+			"repo webhook update icy 1 --url=https://ci:hunter2@ci.example.com/x -uhttps://hunter2 --active=false",
+			"repo webhook update *** *** --url=*** -u*** --active=***",
+		},
+		// A flag that the command does not have is masked, with its value.
+		{
+			"repo webhook create icy https://ci.example.com/hook --secret s3cret --secret=s3cret -ss3cret",
+			"repo webhook create *** *** *** *** *** ***",
 		},
 		// git over ssh
 		{"git-upload-pack org/app", "git-upload-pack ***"},
