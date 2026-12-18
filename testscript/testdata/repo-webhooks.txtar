@@ -1,6 +1,11 @@
 # vi: set ft=conf
 
-# start icy serve
+# Webhooks end to end: create one, push, see the deliveries arrive, switch
+# it off and delete it. The receiver runs on loopback in the test process,
+# so no internet is needed.
+
+# allow loopback only, then start icy serve
+env ICY_WEBHOOK_ALLOWED_NETWORKS=127.0.0.1
 exec icy serve &
 # wait for SSH server to start
 ensureserverrunning SSH_PORT
@@ -11,12 +16,12 @@ stderr 'Created repository repo-123.*'
 stdout ssh://localhost:$SSH_PORT/repo-123.git
 
 # create webhook
-new-webhook WH_REPO_123
+new-local-webhook WH_REPO_123 hooks.log
 icy repo webhook create repo-123 $WH_REPO_123 -e branch_tag_create -e branch_tag_delete -e collaborator -e push -e repository -e repository_visibility_change
 
 # list webhooks
 icy repo webhook list repo-123
-stdout '1.*webhook.site/.*'
+stdout '1.*127\.0\.0\.1.*/hook'
 
 # clone repo and commit files
 git clone ssh://localhost:$SSH_PORT/repo-123 repo-123
@@ -28,6 +33,29 @@ git -C repo-123 push origin HEAD
 # deliveries are sent by the server after the push returns, so wait for it
 waitdelivery repo-123 1 '✅.*push.*'
 stdout '✅.*push.*'
+waitdelivery repo-123 1 '✅.*branch_tag_create.*'
+
+# the receiver got both events of the push
+grep '^push ' hooks.log
+grep '^branch_tag_create ' hooks.log
+
+# a change of visibility is an event of its own
+icy repo private repo-123 true
+waitdelivery repo-123 1 '✅.*repository_visibility_change.*'
+grep '^repository_visibility_change ' hooks.log
+
+# a webhook that is switched off sends nothing
+icy repo webhook update repo-123 1 --active false
+icy repo webhook info repo-123 1
+stdout 'Active: false'
+icy repo private repo-123 false
+icy repo webhook update repo-123 1 --active true
+
+# delete the webhook
+icy repo webhook delete repo-123 1
+icy repo webhook list repo-123
+! stdout '127\.0\.0\.1'
+! icy repo webhook info repo-123 1
 
 # stop the server
 [windows] stopserver
