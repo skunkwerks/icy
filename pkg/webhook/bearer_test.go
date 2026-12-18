@@ -1,6 +1,7 @@
 package webhook
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -336,6 +337,46 @@ func TestValidateBearerURL(t *testing.T) {
 		if (err == nil) != tc.ok {
 			t.Errorf("ValidateBearerURL(%q, %v) = %v, want ok %v", tc.url, tc.allow, err, tc.ok)
 		}
+	}
+}
+
+// TestValidateBearerURLHostName checks a plain http URL with a host name:
+// every address that the name resolves to must be in the allowlist. The
+// name localhost resolves on any host, to loopback.
+func TestValidateBearerURLHostName(t *testing.T) {
+	loopback, err := ssrf.ParseAllowedNetworks([]string{"127.0.0.0/8", "::1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateBearerURL("http://localhost:8080/hook", loopback); err != nil {
+		t.Errorf("name that resolves to allowed addresses = %v, want nil", err)
+	}
+
+	elsewhere, err := ssrf.ParseAllowedNetworks([]string{"10.0.0.0/8"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	onlyV6, err := ssrf.ParseAllowedNetworks([]string{"::2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, allow := range map[string]ssrf.AllowedNetworks{
+		"no allowlist":    nil,
+		"another network": elsewhere,
+		"another address": onlyV6,
+	} {
+		if err := ValidateBearerURL("http://localhost:8080/hook", allow); !errors.Is(err, ErrBearerNeedsHTTPS) {
+			t.Errorf("%s: ValidateBearerURL = %v, want ErrBearerNeedsHTTPS", name, err)
+		}
+	}
+
+	// With https the name is not looked up at all.
+	if err := ValidateBearerURL("https://localhost:8080/hook", nil); err != nil {
+		t.Errorf("https = %v, want nil", err)
+	}
+	// A URL with no host cannot have a token.
+	if err := ValidateBearerURL("http:///hook", loopback); !errors.Is(err, ErrBearerNeedsHTTPS) {
+		t.Errorf("no host = %v, want ErrBearerNeedsHTTPS", err)
 	}
 }
 

@@ -890,3 +890,57 @@ func TestReleaseUploadStalls(t *testing.T) {
 	}
 	is.Equal(len(f.assets(t, "pub")), 3)
 }
+
+// TestReleaseLegacyNameGitClient runs git itself against the server, on a
+// repository whose name has a "releases" segment: clone and push, with and
+// without the .git suffix. Its URLs have the shape of release URLs.
+func TestReleaseLegacyNameGitClient(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	is := is.New(t)
+	f := newReleaseFixture(t)
+	owner := f.token(t, f.owner)
+	srv := httptest.NewServer(f.handler)
+	t.Cleanup(srv.Close)
+
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_CONFIG_GLOBAL=/dev/null",
+			"GIT_CONFIG_NOSYSTEM=1",
+			"GIT_TERMINAL_PROMPT=0",
+			"GIT_AUTHOR_NAME=Ada",
+			"GIT_AUTHOR_EMAIL=ada@example.org",
+			"GIT_COMMITTER_NAME=Ada",
+			"GIT_COMMITTER_EMAIL=ada@example.org",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+
+	for _, name := range []string{"a/releases", "a/releases/b"} {
+		f.addLegacyRepo(t, name, false)
+		for i, suffix := range []string{"", ".git"} {
+			url := srv.URL + "/" + name + suffix
+			dst := filepath.Join(t.TempDir(), "clone")
+			git("", "clone", "-q", url, dst)
+			head := git(dst, "rev-parse", "HEAD")
+			is.Equal(len(head), 40)
+
+			// Push a new branch back with the owner's token.
+			branch := fmt.Sprintf("topic-%d", i)
+			is.NoErr(os.WriteFile(filepath.Join(dst, "pushed.txt"), []byte(branch), 0o644))
+			git(dst, "add", "-A")
+			git(dst, "commit", "-q", "-m", "pushed over http")
+			git(dst, "-c", "http.extraHeader=Authorization: Token "+owner, "push", "-q", "origin", "HEAD:refs/heads/"+branch)
+			bare := filepath.Join(f.cfg.DataPath, "repos", name+".git")
+			is.Equal(git(bare, "rev-parse", "refs/heads/"+branch), git(dst, "rev-parse", "HEAD"))
+		}
+	}
+}
