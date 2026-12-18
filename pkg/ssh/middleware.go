@@ -3,6 +3,7 @@ package ssh
 import (
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"charm.land/log/v2"
@@ -111,43 +112,7 @@ func CommandMiddleware(sh ssh.Handler) ssh.Handler {
 
 		args := s.Command()
 		cliCommandCounter.WithLabelValues(cmd.CommandName(args)).Inc()
-		rootCmd := &cobra.Command{
-			Short:        "Icy is a self-hostable Git server for the command line.",
-			SilenceUsage: true,
-		}
-		rootCmd.CompletionOptions.DisableDefaultCmd = true
-
-		rootCmd.SetUsageTemplate(cmd.UsageTemplate)
-		rootCmd.SetUsageFunc(cmd.UsageFunc)
-		rootCmd.AddCommand(
-			cmd.GitUploadPackCommand(),
-			cmd.GitUploadArchiveCommand(),
-			cmd.GitReceivePackCommand(),
-			cmd.RepoCommand(),
-			cmd.SettingsCommand(),
-			cmd.UserCommand(),
-			cmd.InfoCommand(),
-			cmd.PubkeyCommand(),
-			cmd.SetUsernameCommand(),
-			cmd.JWTCommand(),
-			cmd.TokenCommand(),
-		)
-
-		if cfg.Web.Enabled && cfg.HTTP.Enabled {
-			rootCmd.AddCommand(cmd.WebCommand())
-		}
-
-		if cfg.LFS.Enabled {
-			rootCmd.AddCommand(
-				cmd.GitLFSAuthenticateCommand(),
-			)
-
-			if cfg.LFS.SSHEnabled {
-				rootCmd.AddCommand(
-					cmd.GitLFSTransfer(),
-				)
-			}
-		}
+		rootCmd := rootCommand(cfg)
 
 		rootCmd.SetArgs(args)
 		if len(args) == 0 {
@@ -166,7 +131,123 @@ func CommandMiddleware(sh ssh.Handler) ssh.Handler {
 	}
 }
 
-// LoggingMiddleware logs the ssh connection and command.
+// rootCommand builds the tree of ssh commands that a server with this
+// config offers.
+func rootCommand(cfg *config.Config) *cobra.Command {
+	rootCmd := &cobra.Command{
+		Short:        "Icy is a self-hostable Git server for the command line.",
+		SilenceUsage: true,
+	}
+	rootCmd.CompletionOptions.DisableDefaultCmd = true
+
+	rootCmd.SetUsageTemplate(cmd.UsageTemplate)
+	rootCmd.SetUsageFunc(cmd.UsageFunc)
+	rootCmd.AddCommand(
+		cmd.GitUploadPackCommand(),
+		cmd.GitUploadArchiveCommand(),
+		cmd.GitReceivePackCommand(),
+		cmd.RepoCommand(),
+		cmd.SettingsCommand(),
+		cmd.UserCommand(),
+		cmd.InfoCommand(),
+		cmd.PubkeyCommand(),
+		cmd.SetUsernameCommand(),
+		cmd.JWTCommand(),
+		cmd.TokenCommand(),
+	)
+
+	if cfg.Web.Enabled && cfg.HTTP.Enabled {
+		rootCmd.AddCommand(cmd.WebCommand())
+	}
+
+	if cfg.LFS.Enabled {
+		rootCmd.AddCommand(
+			cmd.GitLFSAuthenticateCommand(),
+		)
+
+		if cfg.LFS.SSHEnabled {
+			rootCmd.AddCommand(
+				cmd.GitLFSTransfer(),
+			)
+		}
+	}
+	return rootCmd
+}
+
+// argMask stands in for an argument or a flag value in the log.
+const argMask = "***"
+
+// maskedCommand returns an ssh command line as the log shows it: the name
+// of the command and the names of its flags, with every argument and every
+// flag value replaced. A command line can hold a secret, such as the
+// --secret of a webhook or a password in a URL, and whoever ran it knows
+// what they passed.
+//
+// A word is only kept when the command tree knows it: the names of the
+// command and of its subcommands, and the flags that the command has.
+// Anything else is masked, a mistyped command or flag included.
+func maskedCommand(root *cobra.Command, args []string) []string {
+	if len(args) == 0 {
+		return nil
+	}
+	mask := func(n int) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = argMask
+		}
+		return out
+	}
+
+	found, rest, err := root.Find(args)
+	if err != nil || found == nil || found == root {
+		return mask(len(args))
+	}
+
+	// The names from the root down, for an alias too.
+	var out []string
+	for c := found; c != nil && c != root; c = c.Parent() {
+		out = append([]string{c.Name()}, out...)
+	}
+
+	hasFlag := func(name string) bool {
+		return name == "help" || found.Flag(name) != nil
+	}
+	hasShort := func(letter string) bool {
+		return letter == "h" || found.Flags().ShorthandLookup(letter) != nil ||
+			found.InheritedFlags().ShorthandLookup(letter) != nil
+	}
+	for i, word := range rest {
+		switch {
+		case word == "--":
+			// Everything after it is an argument.
+			out = append(out, "--")
+			return append(out, mask(len(rest)-i-1)...)
+		case strings.HasPrefix(word, "--"):
+			name, _, hasValue := strings.Cut(word[2:], "=")
+			switch {
+			case !hasFlag(name):
+				out = append(out, argMask)
+			case hasValue:
+				out = append(out, "--"+name+"="+argMask)
+			default:
+				out = append(out, "--"+name)
+			}
+		case len(word) >= 2 && word[0] == '-' && hasShort(word[1:2]):
+			// A value may follow the letter with no space, as in -sVALUE.
+			if len(word) > 2 {
+				out = append(out, word[:2]+argMask)
+			} else {
+				out = append(out, word)
+			}
+		default:
+			out = append(out, argMask)
+		}
+	}
+	return out
+}
+
+// LoggingMiddleware logs the ssh connection and the command that was run,
+// with its arguments masked.
 func LoggingMiddleware(sh ssh.Handler) ssh.Handler {
 	return func(s ssh.Session) {
 		ctx := s.Context()
@@ -180,7 +261,7 @@ func LoggingMiddleware(sh ssh.Handler) ssh.Handler {
 			"addr",
 			addr,
 			"cmd",
-			s.Command(),
+			maskedCommand(rootCommand(config.FromContext(ctx)), s.Command()),
 		}
 
 		if user != nil {
