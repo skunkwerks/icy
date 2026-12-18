@@ -851,7 +851,7 @@ func TestReleaseUploadStalls(t *testing.T) {
 
 	srv := httptest.NewServer(f.handler)
 	t.Cleanup(srv.Close)
-	conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+	conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", srv.Listener.Addr().String())
 	is.NoErr(err)
 	defer conn.Close() //nolint:errcheck
 
@@ -872,7 +872,7 @@ func TestReleaseUploadStalls(t *testing.T) {
 
 	// A connection that is only idle between two uploads is not cut off:
 	// the limit is on a body that stands still, not on the connection.
-	keep, err := net.Dial("tcp", srv.Listener.Addr().String())
+	keep, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", srv.Listener.Addr().String())
 	is.NoErr(err)
 	defer keep.Close() //nolint:errcheck
 	rd := bufio.NewReader(keep)
