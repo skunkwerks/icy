@@ -41,7 +41,19 @@ A [Docker image][docker] is also available.
 
 ## Setting up a server
 
-Make sure `git` is installed, then run `icy serve`. That’s it.
+Make sure `git` is installed. Icy needs one secret to start: a key that
+encrypts what it stores about webhooks. Make a key, then start the server:
+
+```sh
+export ICY_SECRETS_KEY="$(icy admin generate-secrets-key)"
+icy serve
+```
+
+Keep the key where you keep the other secrets of the server. Icy does not
+start without it, and it logs why. Only the same key can read the webhook
+URLs, tokens and signing secrets that Icy has stored. See
+[Bearer tokens](#bearer-tokens) for more. The other examples in this file
+leave the key out to stay short.
 
 This will create a `data` directory that will store all the repos, ssh keys,
 and database. Release files are stored under `data/releases`.
@@ -298,7 +310,7 @@ name all in uppercase. Here are some examples:
 - `ICY_ANON_ACCESS`: Overrides the `anon-access` setting (see [Authentication](#authentication))
 - `ICY_ALLOW_KEYLESS`: Overrides the `allow-keyless` setting (see [Authentication](#authentication))
 - `ICY_DEFAULT_REPO`: Repository name to create on boot if missing
-- `ICY_SECRETS_KEY`: The key that encrypts webhook bearer tokens and signing secrets, 32 bytes in base64. It is read from the environment only (see [Bearer tokens](#bearer-tokens))
+- `ICY_SECRETS_KEY`: Required. The key that encrypts webhook URLs, bearer tokens and signing secrets, 32 bytes in base64. It is read from the environment only (see [Bearer tokens](#bearer-tokens))
 - `ICY_SECRETS_KEY_OLD`: The key that `ICY_SECRETS_KEY` replaces, while the key is being changed
 - `ICY_RELEASES_ENABLED`: Turn release files on or off (see [Releases](#releases))
 - `ICY_RELEASES_MAX_FILE_SIZE`: Largest release file accepted, in bytes, 0 for no limit
@@ -1309,8 +1321,10 @@ URL you gave.
 webhook has a token. They never show the token. The delivery log shows
 `Authorization: Bearer [REDACTED]`.
 
-Icy encrypts bearer tokens and signing secrets with AES-256-GCM before it
-stores them. The key comes from the environment of the server, in
+Icy encrypts webhook URLs, bearer tokens and signing secrets with
+AES-256-GCM before it stores them. A URL is encrypted because it can hold a
+password or a token. The delivery log keeps its copy of the URL encrypted
+too. The key comes from the environment of the server, in
 `ICY_SECRETS_KEY`. Icy never writes the key to disk and never stores it in
 the database, so a copy of the data directory alone does not reveal them.
 The key cannot be set in `config.yaml`.
@@ -1331,25 +1345,25 @@ ICY_SECRETS_KEY="<the key>" icy serve
 Icy takes the key out of its own environment once it has read it, so that
 the git processes and hooks that it starts do not get it.
 
-Without `ICY_SECRETS_KEY` Icy still starts. A token or a signing secret
-cannot be set then. A webhook that has one is not sent, since Icy never
-sends a webhook without its token or its signature. Those deliveries fail
-until Icy is started with the key. If the key is lost, clear each one with
-`--no-bearer` or `--no-secret`, start Icy with a new key, and set them
-again. A key that is not 32 bytes in base64 stops Icy at start.
+Icy does not start without `ICY_SECRETS_KEY`, or with a key that is not 32
+bytes in base64. It logs why and exits.
 
-A signing secret from before they were encrypted keeps working as it is.
-Icy encrypts it the first time it starts with a key.
+If the key is lost, start Icy with a new one. A webhook that was stored
+with the lost key is then listed without its URL and is not sent, since Icy
+cannot read where to send it. Delete it and make it again.
 
-The webhook URL is not encrypted. A token and a signing secret are both
-read from stdin, so that they do not end up in shell history or in a
-process list. The server log shows the name of an ssh command and of its
-flags, and masks every argument.
+A URL or a signing secret from before they were encrypted is encrypted the
+first time Icy starts.
 
-The commands hide a password in a URL such as `https://user:password@host/`
-when they print it. They cannot hide a secret in the query string, and
-every admin of the repository can read the URL. Put a secret in a bearer
-token where the receiver accepts one.
+A token and a signing secret are both read from stdin, so that they do not
+end up in shell history or in a process list. The server log shows the name
+of an ssh command and of its flags, and masks every argument.
+
+Every admin of the repository can still read the URL of a webhook with
+`repo webhook list`. The commands hide a password in a URL such as
+`https://user:password@host/` when they print it. They cannot hide a secret
+in the query string. Put a secret in a bearer token where the receiver
+accepts one.
 
 To change the key:
 
@@ -1358,7 +1372,7 @@ To change the key:
    replaces in `ICY_SECRETS_KEY_OLD`. Icy seals new tokens with the new key
    and opens tokens with either.
 3. Run `icy admin rotate-secrets-key` with the same two variables set. It
-   seals every token and signing secret with the new key, in one
+   seals every URL, token and signing secret with the new key, in one
    transaction. One that neither key opens stops it, and nothing is changed.
 4. Restart Icy without `ICY_SECRETS_KEY_OLD`.
 
@@ -1706,10 +1720,10 @@ If you’re curious about the inner workings of this problem have a look at:
 - Release files are on after an upgrade, with a limit of 1 GiB for one
   file. Set `releases.enabled: false` to turn them off. Back up
   `data/releases` together with the database.
-- A webhook bearer token or signing secret needs a key in the environment
-  of the server, in `ICY_SECRETS_KEY`. See [Bearer tokens](#bearer-tokens).
-  A signing secret that is already stored keeps working, and is encrypted
-  the first time Icy starts with a key.
+- Icy does not start without a key in its environment, in
+  `ICY_SECRETS_KEY`. Make one with `icy admin generate-secrets-key`. See
+  [Bearer tokens](#bearer-tokens). Webhook URLs and signing secrets that are
+  already stored are encrypted the first time Icy starts.
 - The signing secret of a webhook is read from stdin, with `--secret-stdin`.
   The `--secret` flag is gone.
 

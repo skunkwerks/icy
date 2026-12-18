@@ -317,7 +317,14 @@ func (w *Worker) send(ctx context.Context, item models.QueuedWebhookDelivery) (r
 
 	rec := record{reqHeaders: formatHeaders(headers)}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, item.URL, bytes.NewReader([]byte(item.RequestBody)))
+	// The URL is stored encrypted, since it can hold a password or a token.
+	target, err := w.openStored(item.URL)
+	if err != nil {
+		w.logger.Error("cannot open webhook URL", "webhook", item.WebhookID, "delivery", item.ID, "err", err)
+		return rec, errURLUnavailable
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader([]byte(item.RequestBody)))
 	if err != nil {
 		return rec, err //nolint:wrapcheck
 	}
@@ -385,14 +392,28 @@ var errBearerUnavailable = errors.New("bearer token cannot be decrypted, see the
 // cannot be opened. Nothing is sent.
 var errSecretUnavailable = errors.New("signing secret cannot be decrypted, see the server log")
 
-// signingSecret returns the secret that signs a payload. A stored value
-// that is not sealed is from before secrets were encrypted. It is used as
-// it is, until the server seals it at its next start with a key.
-func (w *Worker) signingSecret(stored string) ([]byte, error) {
+// errURLUnavailable is recorded for a delivery whose URL cannot be opened.
+// Nothing is sent.
+var errURLUnavailable = errors.New("webhook URL cannot be decrypted, see the server log")
+
+// openStored returns a stored value in clear. A value that is not sealed
+// is from before values were encrypted. It is used as it is, until the
+// server seals it at its next start.
+func (w *Worker) openStored(stored string) (string, error) {
 	if !secrets.IsSealed(stored) {
-		return []byte(stored), nil
+		return stored, nil
 	}
-	return w.keys.Open(stored) //nolint:wrapcheck
+	plaintext, err := w.keys.Open(stored)
+	if err != nil {
+		return "", err //nolint:wrapcheck
+	}
+	return string(plaintext), nil
+}
+
+// signingSecret returns the secret that signs a payload.
+func (w *Worker) signingSecret(stored string) ([]byte, error) {
+	secret, err := w.openStored(stored)
+	return []byte(secret), err
 }
 
 // bearerToken opens a sealed bearer token with the secrets keys.

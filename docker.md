@@ -19,6 +19,7 @@ docker run \
   --publish 23233:23233 \
   --publish 9418:9418 \
   -e ICY_INITIAL_ADMIN_KEYS="YOUR_ADMIN_KEY_HERE" \
+  -e ICY_SECRETS_KEY="YOUR_SECRETS_KEY_HERE" \
   --restart unless-stopped \
   ghcr.io/skunkwerks/icy:latest
 ```
@@ -41,6 +42,7 @@ services:
       - 9418:9418
     environment:
       ICY_INITIAL_ADMIN_KEYS: "YOUR_ADMIN_KEY_HERE"
+      ICY_SECRETS_KEY: "YOUR_SECRETS_KEY_HERE"
     restart: unless-stopped
 ```
 

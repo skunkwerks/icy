@@ -152,7 +152,9 @@ func TestWebhookBearerTokenServerAdminOnly(t *testing.T) {
 	// But cannot move the webhook, which would send the token elsewhere.
 	_, err = runRepoStdin(t, ownerCtx, "", "webhook", "update", "app", "1", "--url", "https://8.8.8.8/steal")
 	is.True(errors.Is(err, proto.ErrUnauthorized))
-	is.Equal(storedWebhook(t, ctx, repo, id).URL, hookURL)
+	still, err := be.Webhook(ctx, repo, id)
+	is.NoErr(err)
+	is.Equal(still.URL, hookURL)
 	_, err = runRepoStdin(t, ownerCtx, "", "webhook", "update", "app", "1", "--url", hookURL)
 	is.NoErr(err)
 

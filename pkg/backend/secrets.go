@@ -2,59 +2,115 @@ package backend
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/skunkwerks/icy/pkg/db"
 	"github.com/skunkwerks/icy/pkg/secrets"
 )
 
-// CheckSecretsKey looks at the secrets of webhooks when the server starts:
-// their bearer tokens and the secrets that sign their payloads. It logs
-// what the server cannot do with the keys it was given. The keys come from
-// the environment. Icy never makes one and never writes one to disk.
+// ErrNoSecretsKey is returned when the server was given no secrets key. The
+// server does not start without one.
+var ErrNoSecretsKey = fmt.Errorf("%w. Icy encrypts webhook URLs, tokens and signing secrets with it. "+
+	"Make a key with `icy admin generate-secrets-key` and start the server with it in %s",
+	secrets.ErrNoKey, secrets.EnvKey)
+
+// storedValue is one value in the database that is encrypted with the
+// secrets key, or should be.
+type storedValue struct {
+	// what says which value it is, for an error.
+	what  string
+	value string
+	save  func(value string) error
+}
+
+// storedValues lists every such value: the URL, the signing secret and the
+// bearer token of each webhook, and the URL of each entry of the delivery
+// log.
+func (b *Backend) storedValues(ctx context.Context, tx *db.Tx) ([]storedValue, error) {
+	hooks, err := b.store.ListAllWebhooks(ctx, tx)
+	if err != nil {
+		return nil, db.WrapError(err)
+	}
+	var values []storedValue
+	for _, h := range hooks {
+		values = append(values, storedValue{
+			what:  fmt.Sprintf("URL of webhook %d", h.ID),
+			value: h.URL,
+			save:  func(v string) error { return b.store.UpdateWebhookURL(ctx, tx, h.RepoID, h.ID, v) },
+		})
+		if h.Secret != "" {
+			values = append(values, storedValue{
+				what:  fmt.Sprintf("signing secret of webhook %d", h.ID),
+				value: h.Secret,
+				save:  func(v string) error { return b.store.UpdateWebhookSecret(ctx, tx, h.RepoID, h.ID, v) },
+			})
+		}
+		if h.BearerToken != "" {
+			values = append(values, storedValue{
+				what:  fmt.Sprintf("bearer token of webhook %d", h.ID),
+				value: h.BearerToken,
+				save:  func(v string) error { return b.store.UpdateWebhookBearerToken(ctx, tx, h.RepoID, h.ID, v) },
+			})
+		}
+	}
+
+	deliveries, err := b.store.ListWebhookDeliveryURLs(ctx, tx)
+	if err != nil {
+		return nil, db.WrapError(err)
+	}
+	for _, d := range deliveries {
+		values = append(values, storedValue{
+			what:  "URL of delivery " + d.ID.String(),
+			value: d.RequestURL,
+			save:  func(v string) error { return b.store.UpdateWebhookDeliveryURL(ctx, tx, d.ID, v) },
+		})
+	}
+	return values, nil
+}
+
+// CheckSecretsKey is run when the server starts. It returns ErrNoSecretsKey
+// when the server was given no key, and the server then does not start. The
+// key comes from the environment. Icy never makes one and never writes one
+// to disk.
 //
-// A signing secret that was stored in clear, before they were encrypted,
-// is sealed here once there is a key. Until then it keeps working.
-//
-// A missing key never stops the server. It only affects webhooks with a
-// sealed secret or token: their deliveries fail, and nothing is sent
-// without its token or its signature.
+// A value that was stored in clear, before values were encrypted, is sealed
+// here. A value that the keys cannot open is logged, and so is one that is
+// still sealed with the old key.
 func (b *Backend) CheckSecretsKey(ctx context.Context) error {
 	keys, err := b.cfg.Secrets()
 	if err != nil {
 		return err //nolint:wrapcheck
 	}
+	if !keys.HasCurrent() {
+		return ErrNoSecretsKey
+	}
 
-	var sealed []string
-	inClear := 0
+	var sealedNow, old, lost int
 	if err := b.db.TransactionContext(ctx, func(tx *db.Tx) error {
-		sealed, inClear = nil, 0
-		withToken, err := b.store.ListWebhooksWithBearerToken(ctx, tx)
+		sealedNow, old, lost = 0, 0, 0
+		values, err := b.storedValues(ctx, tx)
 		if err != nil {
-			return db.WrapError(err)
+			return err
 		}
-		for _, h := range withToken {
-			sealed = append(sealed, h.BearerToken)
-		}
-		withSecret, err := b.store.ListWebhooksWithSecret(ctx, tx)
-		if err != nil {
-			return db.WrapError(err)
-		}
-		for _, h := range withSecret {
-			switch {
-			case secrets.IsSealed(h.Secret):
-				sealed = append(sealed, h.Secret)
-			case !keys.HasCurrent():
-				inClear++
-			default:
-				value, err := keys.Seal([]byte(h.Secret))
+		for _, v := range values {
+			if !secrets.IsSealed(v.value) {
+				sealed, err := keys.Seal([]byte(v.value))
 				if err != nil {
 					return err //nolint:wrapcheck
 				}
-				if err := b.store.UpdateWebhookSecret(ctx, tx, h.RepoID, h.ID, value); err != nil {
+				if err := v.save(sealed); err != nil {
 					return db.WrapError(err)
 				}
-				inClear++
+				sealedNow++
+				continue
+			}
+			_, usedOld, err := keys.OpenWith(v.value)
+			switch {
+			case err != nil:
+				lost++
+			case usedOld:
+				old++
 			}
 		}
 		return nil
@@ -62,52 +118,27 @@ func (b *Backend) CheckSecretsKey(ctx context.Context) error {
 		return err
 	}
 
-	switch {
-	case inClear > 0 && keys.HasCurrent():
-		b.logger.Info("encrypted webhook signing secrets that were stored in clear", "secrets", inClear)
-	case inClear > 0:
-		b.logger.Warn("webhook signing secrets are stored in clear. Start the server with "+secrets.EnvKey+" to encrypt them",
-			"secrets", inClear)
-	}
-
-	if len(sealed) == 0 {
-		return nil
-	}
-	if !keys.HasCurrent() && len(keys.Old) == 0 {
-		b.logger.Error(secrets.EnvKey+" is not set and webhooks have encrypted tokens or signing secrets. "+
-			"Their deliveries fail until the server is started with the key that sealed them",
-			"values", len(sealed))
-		return nil
-	}
-
-	old, lost := 0, 0
-	for _, value := range sealed {
-		_, usedOld, err := keys.OpenWith(value)
-		switch {
-		case err != nil:
-			lost++
-		case usedOld:
-			old++
-		}
+	if sealedNow > 0 {
+		b.logger.Info("encrypted webhook values that were stored in clear", "values", sealedNow)
 	}
 	if lost > 0 {
-		b.logger.Warn("webhook tokens or signing secrets cannot be opened with the secrets key", "values", lost)
+		b.logger.Warn("webhook values cannot be opened with the secrets key. Their webhooks are not sent", "values", lost)
 	}
 	if old > 0 {
-		b.logger.Info("webhook tokens or signing secrets are sealed with the old secrets key, run `icy admin rotate-secrets-key`", "values", old)
+		b.logger.Info("webhook values are sealed with the old secrets key, run `icy admin rotate-secrets-key`", "values", old)
 	}
 	return nil
 }
 
-// RotateSecretsKey seals with the current key every bearer token and every
-// signing secret that only the old key opens, in one transaction. It
-// returns how many values it sealed.
+// RotateSecretsKey seals with the current key every stored value that only
+// the old key opens, in one transaction. It returns how many values it
+// sealed. A value that is still stored in clear is sealed too.
 //
 // To change the key, start the server with the new key as the current one
 // and the key it replaces as the old one. The server then seals new values
 // with the new key and opens both, so nothing can be stored with the old
 // key while this runs. A value that neither key opens stops it, and nothing
-// is changed. A signing secret that is still stored in clear is sealed too.
+// is changed.
 func (b *Backend) RotateSecretsKey(ctx context.Context) (int, error) {
 	keys, err := b.cfg.Secrets()
 	if err != nil {
@@ -117,58 +148,29 @@ func (b *Backend) RotateSecretsKey(ctx context.Context) (int, error) {
 		return 0, secrets.ErrNoKey
 	}
 
-	// reseal returns the value sealed with the current key, or "" when
-	// it already is.
-	reseal := func(value string) (string, error) {
-		plaintext, usedOld, err := keys.OpenWith(value)
-		if err != nil {
-			return "", err //nolint:wrapcheck
-		}
-		if !usedOld {
-			return "", nil
-		}
-		return keys.Seal(plaintext) //nolint:wrapcheck
-	}
-
 	n := 0
 	err = b.db.TransactionContext(ctx, func(tx *db.Tx) error {
 		n = 0
-		withToken, err := b.store.ListWebhooksWithBearerToken(ctx, tx)
+		values, err := b.storedValues(ctx, tx)
 		if err != nil {
-			return db.WrapError(err)
+			return err
 		}
-		for _, h := range withToken {
-			sealed, err := reseal(h.BearerToken)
+		for _, v := range values {
+			plaintext := []byte(v.value)
+			if secrets.IsSealed(v.value) {
+				var usedOld bool
+				if plaintext, usedOld, err = keys.OpenWith(v.value); err != nil {
+					return fmt.Errorf("%s: %w", v.what, err)
+				}
+				if !usedOld {
+					continue
+				}
+			}
+			sealed, err := keys.Seal(plaintext)
 			if err != nil {
-				return fmt.Errorf("bearer token of webhook %d: %w", h.ID, err)
+				return err //nolint:wrapcheck
 			}
-			if sealed == "" {
-				continue
-			}
-			if err := b.store.UpdateWebhookBearerToken(ctx, tx, h.RepoID, h.ID, sealed); err != nil {
-				return db.WrapError(err)
-			}
-			n++
-		}
-
-		withSecret, err := b.store.ListWebhooksWithSecret(ctx, tx)
-		if err != nil {
-			return db.WrapError(err)
-		}
-		for _, h := range withSecret {
-			var sealed string
-			if secrets.IsSealed(h.Secret) {
-				sealed, err = reseal(h.Secret)
-			} else {
-				sealed, err = keys.Seal([]byte(h.Secret))
-			}
-			if err != nil {
-				return fmt.Errorf("signing secret of webhook %d: %w", h.ID, err)
-			}
-			if sealed == "" {
-				continue
-			}
-			if err := b.store.UpdateWebhookSecret(ctx, tx, h.RepoID, h.ID, sealed); err != nil {
+			if err := v.save(sealed); err != nil {
 				return db.WrapError(err)
 			}
 			n++
@@ -176,4 +178,35 @@ func (b *Backend) RotateSecretsKey(ctx context.Context) (int, error) {
 		return nil
 	})
 	return n, err
+}
+
+// sealValue encrypts a value with the current secrets key. what says which
+// value it is, for the error when the server has no key.
+func (b *Backend) sealValue(what, value string) (string, error) {
+	keys, err := b.cfg.Secrets()
+	if err != nil {
+		return "", err //nolint:wrapcheck
+	}
+	sealed, err := keys.Seal([]byte(value))
+	if errors.Is(err, secrets.ErrNoKey) {
+		return "", fmt.Errorf("cannot store the %s: the server has no secrets key, start it with %s set", what, secrets.EnvKey)
+	}
+	return sealed, err //nolint:wrapcheck
+}
+
+// openValue returns a stored value in clear. A value that is not sealed is
+// from before values were encrypted, and is returned as it is.
+func (b *Backend) openValue(stored string) (string, error) {
+	if !secrets.IsSealed(stored) {
+		return stored, nil
+	}
+	keys, err := b.cfg.Secrets()
+	if err != nil {
+		return "", err //nolint:wrapcheck
+	}
+	plaintext, err := keys.Open(stored)
+	if err != nil {
+		return "", err //nolint:wrapcheck
+	}
+	return string(plaintext), nil
 }

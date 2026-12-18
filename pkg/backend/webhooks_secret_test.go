@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -21,7 +22,11 @@ func storedSecrets(t *testing.T, be *Backend, repoID int64) map[string]string {
 	}
 	out := map[string]string{}
 	for _, r := range rows {
-		out[r.URL] = r.Secret
+		url, err := be.openValue(r.URL)
+		if err != nil {
+			t.Fatalf("cannot open a webhook URL: %v", err)
+		}
+		out[url] = r.Secret
 	}
 	return out
 }
@@ -35,7 +40,8 @@ func TestSigningSecretIsSealed(t *testing.T) {
 	const url = "https://1.1.1.1/hook"
 	secret := "s3cret"
 
-	// With no key, a secret cannot be stored. A webhook without one can.
+	// With no key, nothing can be stored.
+	setKeys(cfg, nil, nil)
 	err := be.CreateWebhook(ctx, repo, url, webhook.ContentTypeJSON, events, true, WebhookOptions{Secret: &secret})
 	is.True(err != nil)
 	is.True(strings.Contains(err.Error(), secrets.EnvKey))
@@ -80,7 +86,9 @@ func TestSigningSecretStoredInClearIsSealedAtStart(t *testing.T) {
 	_, err := be.store.CreateWebhook(ctx, be.db, repo.ID(), url, "in the clear", int(webhook.ContentTypeJSON), true)
 	is.NoErr(err)
 
-	is.NoErr(be.CheckSecretsKey(ctx))
+	// With no key, the server does not start and nothing is changed.
+	setKeys(cfg, nil, nil)
+	is.True(errors.Is(be.CheckSecretsKey(ctx), secrets.ErrNoKey))
 	is.Equal(storedSecrets(t, be, repo.ID())[url], "in the clear")
 
 	key := newTestKey(t)
@@ -113,7 +121,7 @@ func TestSigningSecretRotation(t *testing.T) {
 	setKeys(cfg, newKey, oldKey)
 	n, err := be.RotateSecretsKey(ctx)
 	is.NoErr(err)
-	is.Equal(n, 3) // two signing secrets and one bearer token
+	is.Equal(n, 5) // two URLs, two signing secrets and one bearer token
 
 	for url, sealed := range storedSecrets(t, be, repo.ID()) {
 		plain, err := secrets.Decrypt(newKey, sealed)

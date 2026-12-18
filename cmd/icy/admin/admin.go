@@ -70,8 +70,8 @@ var (
 
 	rotateSecretsKeyCmd = &cobra.Command{
 		Use:   "rotate-secrets-key",
-		Short: "Seal webhook tokens and signing secrets with the current secrets key",
-		Long: `Seal webhook bearer tokens and signing secrets with the current secrets key.
+		Short: "Seal webhook URLs, tokens and signing secrets with the current secrets key",
+		Long: `Seal webhook URLs, bearer tokens and signing secrets with the current secrets key.
 
 The keys come from the environment and are never written to disk:
 
@@ -97,7 +97,7 @@ A value that neither key opens stops the command, and nothing is changed.`,
 			if err != nil {
 				return fmt.Errorf("rotate secrets key: %w", err)
 			}
-			c.Printf("Sealed %d webhook tokens and signing secrets with the current key.\n", n)
+			c.Printf("Sealed %d webhook values with the current key.\n", n)
 			return nil
 		},
 	}
@@ -107,7 +107,8 @@ A value that neither key opens stops the command, and nothing is changed.`,
 		Short: "Print a new secrets key",
 		Long: `Print a new random secrets key, for the ICY_SECRETS_KEY environment variable.
 
-The key seals webhook bearer tokens and signing secrets. Icy never stores it. Keep it in the
+The key seals webhook URLs, bearer tokens and signing secrets. The server
+does not start without it. Icy never stores it. Keep it in the
 place where you keep the other secrets of the server, and give it to the
 server through its environment.`,
 		Args: cobra.NoArgs,

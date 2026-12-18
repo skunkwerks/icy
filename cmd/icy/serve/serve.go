@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"charm.land/log/v2"
 	"github.com/skunkwerks/icy/cmd"
 	"github.com/skunkwerks/icy/pkg/backend"
 	"github.com/skunkwerks/icy/pkg/config"
@@ -76,7 +77,10 @@ var (
 			// the environment, so that the git processes and the hooks
 			// that the server starts do not inherit it.
 			dropSecretsFromEnv()
+			// The server does not start without the key. It says why in
+			// the log and in the error that it exits with.
 			if err := backend.FromContext(ctx).CheckSecretsKey(ctx); err != nil {
+				log.FromContext(ctx).Error("not starting", "err", err)
 				return fmt.Errorf("secrets key: %w", err)
 			}
 

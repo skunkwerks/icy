@@ -191,6 +191,36 @@ func (*webhookStore) ListWebhooksWithBearerToken(ctx context.Context, h db.Handl
 	return whs, err
 }
 
+// ListAllWebhooks implements store.WebhookStore.
+func (*webhookStore) ListAllWebhooks(ctx context.Context, h db.Handler) ([]models.Webhook, error) {
+	query := h.Rebind(`SELECT * FROM webhooks ORDER BY id;`)
+	var whs []models.Webhook
+	err := h.SelectContext(ctx, &whs, query)
+	return whs, err
+}
+
+// UpdateWebhookURL implements store.WebhookStore.
+func (*webhookStore) UpdateWebhookURL(ctx context.Context, h db.Handler, repoID int64, id int64, url string) error {
+	query := h.Rebind(`UPDATE webhooks SET url = ? WHERE repo_id = ? AND id = ?;`)
+	_, err := h.ExecContext(ctx, query, url, repoID, id)
+	return err
+}
+
+// ListWebhookDeliveryURLs implements store.WebhookStore.
+func (*webhookStore) ListWebhookDeliveryURLs(ctx context.Context, h db.Handler) ([]models.WebhookDelivery, error) {
+	query := h.Rebind(`SELECT id, request_url FROM webhook_deliveries;`)
+	var ds []models.WebhookDelivery
+	err := h.SelectContext(ctx, &ds, query)
+	return ds, err
+}
+
+// UpdateWebhookDeliveryURL implements store.WebhookStore.
+func (*webhookStore) UpdateWebhookDeliveryURL(ctx context.Context, h db.Handler, id uuid.UUID, url string) error {
+	query := h.Rebind(`UPDATE webhook_deliveries SET request_url = ? WHERE id = ?;`)
+	_, err := h.ExecContext(ctx, query, url, id)
+	return err
+}
+
 // UpdateWebhookSecret implements store.WebhookStore.
 func (*webhookStore) UpdateWebhookSecret(ctx context.Context, h db.Handler, repoID int64, id int64, secret string) error {
 	query := h.Rebind(`UPDATE webhooks SET secret = ?, updated_at = CURRENT_TIMESTAMP WHERE repo_id = ? AND id = ?;`)

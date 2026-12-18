@@ -1,5 +1,5 @@
-// Package secrets encrypts small values, such as webhook bearer tokens and
-// signing secrets, before they go into the database.
+// Package secrets encrypts small values, such as webhook URLs, bearer
+// tokens and signing secrets, before they go into the database.
 //
 // The key comes from the environment of the server, as ICY_SECRETS_KEY. It
 // is never written to disk by Icy and never stored in the database, so a

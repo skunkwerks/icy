@@ -11,6 +11,7 @@ import (
 	"github.com/skunkwerks/icy/pkg/db"
 	"github.com/skunkwerks/icy/pkg/db/migrate"
 	"github.com/skunkwerks/icy/pkg/proto"
+	"github.com/skunkwerks/icy/pkg/secrets"
 	"github.com/skunkwerks/icy/pkg/store"
 	"github.com/skunkwerks/icy/pkg/store/database"
 	_ "modernc.org/sqlite"
@@ -32,6 +33,8 @@ func newAuthTestContext(t *testing.T) (context.Context, *backend.Backend) {
 	cfg.DataPath = dp
 	cfg.DB.Driver = "sqlite"
 	cfg.DB.DataSource = dp + "/test.db"
+	// A server always has a secrets key.
+	cfg.SecretsKey = secrets.EncodeKey(make([]byte, secrets.KeySize))
 
 	ctx = config.WithContext(ctx, cfg)
 	dbx, err := db.Open(ctx, cfg.DB.Driver, cfg.DB.DataSource)

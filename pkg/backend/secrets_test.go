@@ -72,7 +72,30 @@ func sealedTokens(t *testing.T, ctx context.Context, be *Backend) map[string]str
 	}
 	out := map[string]string{}
 	for _, h := range hooks {
-		out[h.URL] = h.BearerToken
+		url, err := be.openValue(h.URL)
+		if err != nil {
+			t.Fatalf("cannot open the URL of webhook %d: %v", h.ID, err)
+		}
+		out[url] = h.BearerToken
+	}
+	return out
+}
+
+// rawWebhooks returns the stored URL, signing secret and bearer token of
+// every webhook, as they are in the database.
+func rawWebhooks(t *testing.T, be *Backend) []string {
+	t.Helper()
+	var rows []struct {
+		URL    string `db:"url"`
+		Secret string `db:"secret"`
+		Token  string `db:"bearer_token"`
+	}
+	if err := be.db.Select(&rows, "SELECT url, secret, bearer_token FROM webhooks ORDER BY id"); err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, r := range rows {
+		out = append(out, r.URL+" "+r.Secret+" "+r.Token)
 	}
 	return out
 }
@@ -88,12 +111,19 @@ func TestSecretsKeyFromEnvironment(t *testing.T) {
 	stale := filepath.Join(cfg.DataPath, "secrets.key")
 	is.NoErr(os.WriteFile(stale, []byte("not a key"), 0o600))
 
-	// With no key, the server starts and a token cannot be stored.
-	is.NoErr(be.CheckSecretsKey(ctx))
-	err := createTokenHook(ctx, be, repo, "https://1.1.1.1/a", "tok-a")
+	// With no key, the server does not start, and says how to get one.
+	setKeys(cfg, nil, nil)
+	err := be.CheckSecretsKey(ctx)
+	is.True(errors.Is(err, secrets.ErrNoKey))
+	is.True(strings.Contains(err.Error(), secrets.EnvKey))
+	is.True(strings.Contains(err.Error(), "generate-secrets-key"))
+	// Nothing can be stored either.
+	err = createTokenHook(ctx, be, repo, "https://1.1.1.1/a", "tok-a")
 	is.True(err != nil)
 	is.True(strings.Contains(err.Error(), secrets.EnvKey))
-	is.Equal(len(sealedTokens(t, ctx, be)), 0)
+	hooks, err := be.store.ListAllWebhooks(ctx, be.db)
+	is.NoErr(err)
+	is.Equal(len(hooks), 0)
 
 	// With a key, it is stored sealed with that key.
 	key := newTestKey(t)
@@ -104,9 +134,9 @@ func TestSecretsKeyFromEnvironment(t *testing.T) {
 	is.Equal(string(plain), "tok-a")
 	is.NoErr(be.CheckSecretsKey(ctx))
 
-	// The key is lost while a token needs it. The server still starts.
-	setKeys(cfg, nil, nil)
-	is.NoErr(be.CheckSecretsKey(ctx))
+	// An old key alone is not enough to start.
+	setKeys(cfg, nil, key)
+	is.True(errors.Is(be.CheckSecretsKey(ctx), secrets.ErrNoKey))
 
 	// Nothing was written to the data directory, and the old file is as
 	// it was.
@@ -143,10 +173,11 @@ func TestSecretsKeyRotation(t *testing.T) {
 	_, err = secrets.Decrypt(newKey, sealedTokens(t, ctx, be)["https://1.1.1.1/a"])
 	is.True(errors.Is(err, secrets.ErrDecrypt))
 
-	// Rotation seals the one old token again, and only that one.
+	// Rotation seals what the old key sealed, and only that: the URL and
+	// the token of the first webhook.
 	n, err = be.RotateSecretsKey(ctx)
 	is.NoErr(err)
-	is.Equal(n, 1)
+	is.Equal(n, 2)
 	for url, want := range map[string]string{"https://1.1.1.1/a": "tok-a", "https://1.1.1.1/b": "tok-b"} {
 		plain, err := secrets.Decrypt(newKey, sealedTokens(t, ctx, be)[url])
 		is.NoErr(err)
@@ -170,6 +201,7 @@ func TestSecretsKeyRotationRefusals(t *testing.T) {
 	ctx, be, cfg, repo := newSecretsTest(t)
 	oldKey, newKey, lostKey := newTestKey(t), newTestKey(t), newTestKey(t)
 
+	setKeys(cfg, nil, nil)
 	_, err := be.RotateSecretsKey(ctx)
 	is.True(errors.Is(err, secrets.ErrNoKey))
 
@@ -177,11 +209,11 @@ func TestSecretsKeyRotationRefusals(t *testing.T) {
 	is.NoErr(createTokenHook(ctx, be, repo, "https://1.1.1.1/a", "tok-a"))
 	setKeys(cfg, lostKey, nil)
 	is.NoErr(createTokenHook(ctx, be, repo, "https://1.1.1.1/lost", "tok-lost"))
-	before := sealedTokens(t, ctx, be)
+	before := rawWebhooks(t, be)
 
 	// The token of "lost" opens with neither the new key nor the old one.
 	setKeys(cfg, newKey, oldKey)
 	_, err = be.RotateSecretsKey(ctx)
 	is.True(errors.Is(err, secrets.ErrDecrypt))
-	is.Equal(sealedTokens(t, ctx, be), before)
+	is.Equal(rawWebhooks(t, be), before)
 }

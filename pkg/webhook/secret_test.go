@@ -113,3 +113,88 @@ func TestNeverSentUnsignedWithoutKey(t *testing.T) {
 		})
 	}
 }
+
+// sealURL stores the URL of a webhook encrypted, as the backend does.
+func (e *queueEnv) sealURL(hook int64, url string) {
+	e.t.Helper()
+	if e.cfg.SecretsKey == "" {
+		key, err := secrets.NewKey()
+		if err != nil {
+			e.t.Fatal(err)
+		}
+		e.cfg.SecretsKey = secrets.EncodeKey(key)
+	}
+	keys, err := e.cfg.Secrets()
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	sealed, err := keys.Seal([]byte(url))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if err := e.store.UpdateWebhookURL(e.ctx, e.db, e.repoID, hook, sealed); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// TestSealedURLIsDelivered checks that a webhook whose URL is stored
+// encrypted is sent to that URL, and that the delivery log keeps the URL
+// encrypted too.
+func TestSealedURLIsDelivered(t *testing.T) {
+	e := newQueueEnv(t)
+	rcv := newReceiver(t)
+	url := rcv.URL + "/hook?token=abc"
+	hook := e.addWebhook(url, "", EventPush)
+	e.sealURL(hook, url)
+
+	e.push()
+	if n := e.worker().ProcessDue(e.ctx); n != 1 {
+		t.Fatalf("ProcessDue sent %d, want 1", n)
+	}
+	if rcv.count() != 1 || rcv.requests[0].URL.RequestURI() != "/hook?token=abc" {
+		t.Fatalf("receiver got %d requests, want 1 to /hook?token=abc", rcv.count())
+	}
+
+	ds := e.delivered(hook)
+	if len(ds) != 1 {
+		t.Fatalf("recorded %d deliveries, want 1", len(ds))
+	}
+	logged, err := e.store.GetWebhookDeliveryByID(e.ctx, e.db, hook, ds[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !secrets.IsSealed(logged.RequestURL) {
+		t.Errorf("the delivery log has the URL in clear: %q", logged.RequestURL)
+	}
+	keys, _ := e.cfg.Secrets()
+	if plain, err := keys.Open(logged.RequestURL); err != nil || string(plain) != url {
+		t.Errorf("logged URL opens to %q, %v, want %q", plain, err, url)
+	}
+}
+
+// TestNotSentWhenURLCannotBeOpened checks a delivery whose URL the server
+// cannot decrypt: nothing is sent, and it is kept for a retry.
+func TestNotSentWhenURLCannotBeOpened(t *testing.T) {
+	e := newQueueEnv(t)
+	rcv := newReceiver(t)
+	hook := e.addWebhook(rcv.URL, "", EventPush)
+	e.sealURL(hook, rcv.URL)
+	other, err := secrets.NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.cfg.SecretsKey = secrets.EncodeKey(other)
+
+	e.push()
+	e.worker().ProcessDue(e.ctx)
+	if rcv.count() != 0 {
+		t.Fatal("delivery sent to a URL that could not be decrypted")
+	}
+	ds := e.delivered(hook)
+	if len(ds) != 1 || ds[0].RequestError.String != errURLUnavailable.Error() {
+		t.Fatalf("recorded %+v, want the URL error", ds)
+	}
+	if len(e.queued(hook)) != 1 {
+		t.Error("delivery not kept for a retry once the key is back")
+	}
+}

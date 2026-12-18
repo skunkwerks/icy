@@ -28,6 +28,15 @@ type WebhookStore interface {
 	// ListWebhooksWithBearerToken returns every webhook, of any repository,
 	// that has a bearer token.
 	ListWebhooksWithBearerToken(ctx context.Context, h db.Handler) ([]models.Webhook, error)
+	// ListAllWebhooks returns every webhook of every repository.
+	ListAllWebhooks(ctx context.Context, h db.Handler) ([]models.Webhook, error)
+	// UpdateWebhookURL sets the stored URL of a webhook.
+	UpdateWebhookURL(ctx context.Context, h db.Handler, repoID int64, id int64, url string) error
+	// ListWebhookDeliveryURLs returns the ID and the stored request URL of
+	// every delivery in the log. No other field is set.
+	ListWebhookDeliveryURLs(ctx context.Context, h db.Handler) ([]models.WebhookDelivery, error)
+	// UpdateWebhookDeliveryURL sets the stored request URL of a delivery.
+	UpdateWebhookDeliveryURL(ctx context.Context, h db.Handler, id uuid.UUID, url string) error
 	// UpdateWebhookSecret sets the stored signing secret of a webhook. An
 	// empty secret clears it.
 	UpdateWebhookSecret(ctx context.Context, h db.Handler, repoID int64, id int64, secret string) error

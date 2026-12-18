@@ -3,13 +3,11 @@ package backend
 import (
 	"context"
 	"errors"
-	"fmt"
 
 	"github.com/google/uuid"
 	"github.com/skunkwerks/icy/pkg/db"
 	"github.com/skunkwerks/icy/pkg/db/models"
 	"github.com/skunkwerks/icy/pkg/proto"
-	"github.com/skunkwerks/icy/pkg/secrets"
 	"github.com/skunkwerks/icy/pkg/ssrf"
 	"github.com/skunkwerks/icy/pkg/store"
 	"github.com/skunkwerks/icy/pkg/utils"
@@ -80,10 +78,22 @@ func (b *Backend) CreateWebhook(ctx context.Context, repo proto.Repository, url 
 		}
 	}
 
+	// The URL can hold a password or a token, so it is stored encrypted.
+	sealedURL, err := b.sealValue("webhook URL", url)
+	if err != nil {
+		return err
+	}
+
 	var lastID int64
 	if err := dbx.TransactionContext(ctx, func(tx *db.Tx) error {
-		var err error
-		lastID, err = datastore.CreateWebhook(ctx, tx, repo.ID(), url, secret, int(contentType), active)
+		taken, err := b.urlTaken(ctx, tx, repo.ID(), url, 0)
+		if err != nil {
+			return err
+		}
+		if taken {
+			return db.ErrDuplicateKey
+		}
+		lastID, err = datastore.CreateWebhook(ctx, tx, repo.ID(), sealedURL, secret, int(contentType), active)
 		if err != nil {
 			return db.WrapError(err)
 		}
@@ -118,15 +128,34 @@ func (b *Backend) sealSecret(secret string) (string, error) {
 	if err := webhook.ValidateSecret(secret); err != nil {
 		return "", err //nolint:wrapcheck
 	}
-	keys, err := b.cfg.Secrets()
+	return b.sealValue("signing secret", secret)
+}
+
+// errURLSealed is returned when a webhook has a URL that the server cannot
+// decrypt. Nothing about it can be changed until it can.
+var errURLSealed = errors.New("the URL of this webhook cannot be decrypted: start the server with the key that sealed it, or delete the webhook")
+
+// urlUnavailable stands in for a webhook URL that the server cannot
+// decrypt, where a URL is shown.
+const urlUnavailable = "(encrypted, cannot be opened with the secrets key)"
+
+// urlTaken reports whether another webhook of the repository has this URL.
+// The database cannot check that, since the same URL is stored as different
+// text each time it is sealed.
+func (b *Backend) urlTaken(ctx context.Context, tx *db.Tx, repoID int64, url string, except int64) (bool, error) {
+	hooks, err := store.FromContext(ctx).GetWebhooksByRepoID(ctx, tx, repoID)
 	if err != nil {
-		return "", err //nolint:wrapcheck
+		return false, db.WrapError(err)
 	}
-	sealed, err := keys.Seal([]byte(secret))
-	if errors.Is(err, secrets.ErrNoKey) {
-		return "", fmt.Errorf("cannot store the signing secret: the server has no secrets key, start it with %s set", secrets.EnvKey)
+	for _, h := range hooks {
+		if h.ID == except {
+			continue
+		}
+		if other, err := b.openValue(h.URL); err == nil && other == url {
+			return true, nil
+		}
 	}
-	return sealed, err //nolint:wrapcheck
+	return false, nil
 }
 
 // sealBearerToken checks that token may be sent to url and encrypts it
@@ -138,18 +167,20 @@ func (b *Backend) sealBearerToken(url, token string) (string, error) {
 	if err := webhook.ValidateBearerURL(url, b.webhookAllowlist()); err != nil {
 		return "", err //nolint:wrapcheck
 	}
-	keys, err := b.cfg.Secrets()
-	if err != nil {
-		return "", err //nolint:wrapcheck
-	}
-	sealed, err := keys.Seal([]byte(token))
-	if errors.Is(err, secrets.ErrNoKey) {
-		return "", fmt.Errorf("cannot store the bearer token: the server has no secrets key, start it with %s set", secrets.EnvKey)
-	}
-	return sealed, err //nolint:wrapcheck
+	return b.sealValue("bearer token", token)
 }
 
-// Webhook returns a webhook for a repository.
+// clearURL returns a stored URL in clear, for a caller that shows it. A
+// URL that cannot be decrypted gives a short text that says so.
+func (b *Backend) clearURL(stored string) string {
+	url, err := b.openValue(stored)
+	if err != nil {
+		return urlUnavailable
+	}
+	return url
+}
+
+// Webhook returns a webhook for a repository. Its URL is in clear.
 func (b *Backend) Webhook(ctx context.Context, repo proto.Repository, id int64) (webhook.Hook, error) {
 	dbx := db.FromContext(ctx)
 	datastore := store.FromContext(ctx)
@@ -165,6 +196,7 @@ func (b *Backend) Webhook(ctx context.Context, repo proto.Repository, id int64) 
 			return db.WrapError(err)
 		}
 
+		h.URL = b.clearURL(h.URL)
 		wh = webhook.Hook{
 			Webhook:     h,
 			ContentType: webhook.ContentType(h.ContentType), //nolint:gosec
@@ -216,6 +248,7 @@ func (b *Backend) ListWebhooks(ctx context.Context, repo proto.Repository) ([]we
 			events[i] = webhook.Event(e.Event)
 		}
 
+		h.URL = b.clearURL(h.URL)
 		hooks[i] = webhook.Hook{
 			Webhook:     h,
 			ContentType: webhook.ContentType(h.ContentType), //nolint:gosec
@@ -235,18 +268,29 @@ func (b *Backend) UpdateWebhook(ctx context.Context, repo proto.Repository, id i
 	if err != nil {
 		return db.WrapError(err)
 	}
+	// The stored URL is encrypted. Compare with it in clear.
+	currentURL, err := b.openValue(current.URL)
+	if err != nil {
+		b.logger.Error("cannot open webhook URL", "webhook", id, "err", err)
+		return errURLSealed
+	}
+	moved := url != currentURL
 
 	// A token goes to whatever URL the webhook has. So only those who may
 	// set a token may change it, clear it, or move its webhook.
-	if (opts.BearerToken != nil || (current.BearerToken != "" && url != current.URL)) && !IsServerAdmin(ctx, b.cfg) {
+	if (opts.BearerToken != nil || (current.BearerToken != "" && moved)) && !IsServerAdmin(ctx, b.cfg) {
 		return proto.ErrUnauthorized
 	}
 
 	// Check a new URL to prevent SSRF attacks. A URL that stays the same
 	// is not checked again, so a webhook whose host has gone can still be
 	// switched off. Every delivery checks the address it dials anyway.
-	if url != current.URL {
+	storedURL := current.URL
+	if moved {
 		if err := webhook.ValidateWebhookURLWithAllowlist(url, b.webhookAllowlist()); err != nil {
+			return err
+		}
+		if storedURL, err = b.sealValue("webhook URL", url); err != nil {
 			return err
 		}
 	}
@@ -269,7 +313,7 @@ func (b *Backend) UpdateWebhook(ctx context.Context, repo proto.Repository, id i
 		if sealed, err = b.sealBearerToken(url, *opts.BearerToken); err != nil {
 			return err
 		}
-	case sealed != "" && url != current.URL:
+	case sealed != "" && moved:
 		if err := webhook.ValidateBearerURL(url, b.webhookAllowlist()); err != nil {
 			return err //nolint:wrapcheck
 		}
@@ -287,7 +331,16 @@ func (b *Backend) UpdateWebhook(ctx context.Context, repo proto.Repository, id i
 	}
 
 	if err := dbx.TransactionContext(ctx, func(tx *db.Tx) error {
-		if err := datastore.UpdateWebhookByID(ctx, tx, repo.ID(), id, url, secret, int(contentType), active); err != nil {
+		if moved {
+			taken, err := b.urlTaken(ctx, tx, repo.ID(), url, id)
+			if err != nil {
+				return err
+			}
+			if taken {
+				return db.ErrDuplicateKey
+			}
+		}
+		if err := datastore.UpdateWebhookByID(ctx, tx, repo.ID(), id, storedURL, secret, int(contentType), active); err != nil {
 			return db.WrapError(err)
 		}
 		if err := datastore.UpdateWebhookFormat(ctx, tx, repo.ID(), id, format.String()); err != nil {
@@ -396,6 +449,7 @@ func (b *Backend) ListWebhookDeliveries(ctx context.Context, repo proto.Reposito
 
 	ds := make([]webhook.Delivery, len(deliveries))
 	for i, d := range deliveries {
+		d.RequestURL = b.clearURL(d.RequestURL)
 		ds[i] = webhook.Delivery{
 			WebhookDelivery: d,
 			Event:           webhook.Event(d.Event),
@@ -484,6 +538,7 @@ func (b *Backend) WebhookDelivery(ctx context.Context, repo proto.Repository, we
 			return db.WrapError(err)
 		}
 
+		d.RequestURL = b.clearURL(d.RequestURL)
 		delivery = webhook.Delivery{
 			WebhookDelivery: d,
 			Event:           webhook.Event(d.Event),

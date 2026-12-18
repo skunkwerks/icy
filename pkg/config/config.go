@@ -258,8 +258,9 @@ type Config struct {
 	// users and repos keys are read by package statefile, not here.
 	StateSource string `env:"STATE_SOURCE" yaml:"state_source"`
 
-	// SecretsKey and SecretsKeyOld are the keys that seal webhook bearer
-	// tokens and signing secrets, as base64. They are read from the environment only, as
+	// SecretsKey and SecretsKeyOld are the keys that seal webhook URLs,
+	// bearer tokens and signing secrets, as base64. The server does not
+	// start without SecretsKey. They are read from the environment only, as
 	// ICY_SECRETS_KEY and ICY_SECRETS_KEY_OLD. Icy never writes them to the
 	// config file or anywhere else on disk, and does not hand them to
 	// hooks. Use Secrets to get the keys.
@@ -563,10 +564,11 @@ func DefaultConfig() *Config {
 	}
 }
 
-// Secrets returns the keys that seal webhook bearer tokens and signing
-// secrets. With no key in the environment the result has none, which is
-// not an error: they then cannot be stored or used. A malformed key is an
-// error that says which variable it is in, and never repeats the value.
+// Secrets returns the keys that seal webhook URLs, bearer tokens and
+// signing secrets. With no key in the environment the result has none.
+// That is not an error here, but the server does not start then. A
+// malformed key is an error that says which variable it is in, and never
+// repeats the value.
 func (c *Config) Secrets() (secrets.Keys, error) {
 	return secrets.ParseKeys(c.SecretsKey, c.SecretsKeyOld) //nolint:wrapcheck
 }

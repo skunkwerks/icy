@@ -150,6 +150,9 @@ func TestScript(t *testing.T) {
 
 			// This is used to set up test specific configuration and http endpoints
 			e.Setenv("ICY_TESTRUN", "1")
+			// The server does not start without a secrets key. This one
+			// is 32 bytes in base64. A script may set its own.
+			e.Setenv("ICY_SECRETS_KEY", "dGhpcyBpcyBhIHRlc3Qga2V5IG9mIDMyIGJ5dGVzISE=")
 
 			// This will disable the default lipgloss renderer colors
 			e.Setenv("ICY_NO_COLOR", "1")
