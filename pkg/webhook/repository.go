@@ -31,7 +31,7 @@ const (
 	RepositoryEventActionDefaultBranchChange RepositoryEventAction = "default_branch_change"
 )
 
-// NewRepositoryEvent sends a repository event.
+// NewRepositoryEvent builds a repository event. SendEvent queues it.
 func NewRepositoryEvent(ctx context.Context, user proto.User, repo proto.Repository, action RepositoryEventAction) (RepositoryEvent, error) {
 	var event Event
 	switch action {

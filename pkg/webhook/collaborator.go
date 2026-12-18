@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/skunkwerks/icy/pkg/access"
+	"github.com/skunkwerks/icy/pkg/config"
 	"github.com/skunkwerks/icy/pkg/db"
 	"github.com/skunkwerks/icy/pkg/proto"
 	"github.com/skunkwerks/icy/pkg/store"
@@ -31,7 +32,7 @@ const (
 	CollaboratorEventRemoved CollaboratorEventAction = "removed"
 )
 
-// NewCollaboratorEvent sends a collaborator event.
+// NewCollaboratorEvent builds a collaborator event. SendEvent queues it.
 func NewCollaboratorEvent(ctx context.Context, user proto.User, repo proto.Repository, collabUsername string, action CollaboratorEventAction) (CollaboratorEvent, error) {
 	event := EventCollaborator
 
@@ -54,6 +55,11 @@ func NewCollaboratorEvent(ctx context.Context, user proto.User, repo proto.Repos
 			},
 		},
 	}
+
+	cfg := config.FromContext(ctx)
+	payload.Repository.HTTPURL = repoURL(cfg.HTTP.PublicURL, repo.Name())
+	payload.Repository.SSHURL = repoURL(cfg.SSH.PublicURL, repo.Name())
+	payload.Repository.GitURL = repoURL(cfg.Git.PublicURL, repo.Name())
 
 	// Find repo owner.
 	dbx := db.FromContext(ctx)

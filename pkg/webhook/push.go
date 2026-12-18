@@ -16,7 +16,7 @@ import (
 type PushEvent struct {
 	Common
 
-	// Ref is the branch or tag name.
+	// Ref is the full name of the branch or tag, such as refs/heads/main.
 	Ref string `json:"ref" url:"ref"`
 	// Before is the previous commit SHA.
 	Before string `json:"before" url:"before"`
@@ -26,7 +26,7 @@ type PushEvent struct {
 	Commits Commits `json:"commits" url:"commits"`
 }
 
-// NewPushEvent sends a push event.
+// NewPushEvent builds a push event. SendEvent queues it.
 func NewPushEvent(ctx context.Context, user proto.User, repo proto.Repository, ref, before, after string) (PushEvent, error) {
 	event := EventPush
 

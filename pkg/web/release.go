@@ -147,8 +147,9 @@ func (h *releaseHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	cfg := config.FromContext(ctx)
 
-	// Nothing is looked up for a path the parser refuses, or when the
-	// feature is off, so these answers cannot tell repositories apart.
+	// Nothing is looked up for a path the parser refuses, so this answer
+	// cannot tell repositories apart. The router sends nothing here when
+	// the feature is off. The check stays for a caller that skips it.
 	repoName, tag, file, ok := parseReleasePath(r.URL)
 	if !ok || !cfg.Releases.Enabled {
 		renderNotFound(w, r)

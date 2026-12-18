@@ -15,7 +15,7 @@ import (
 type BranchTagEvent struct {
 	Common
 
-	// Ref is the branch or tag name.
+	// Ref is the full name of the branch or tag, such as refs/heads/main.
 	Ref string `json:"ref" url:"ref"`
 	// Before is the previous commit SHA.
 	Before string `json:"before" url:"before"`
@@ -27,7 +27,7 @@ type BranchTagEvent struct {
 	Deleted bool `json:"deleted" url:"deleted"`
 }
 
-// NewBranchTagEvent sends a branch or tag event.
+// NewBranchTagEvent builds a branch or tag event. SendEvent queues it.
 func NewBranchTagEvent(ctx context.Context, user proto.User, repo proto.Repository, ref, before, after string) (BranchTagEvent, error) {
 	var event Event
 	if git.IsZeroHash(before) {
