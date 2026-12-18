@@ -69,7 +69,18 @@ func TestNewSecureClientBlocksPrivateHostnames(t *testing.T) {
 	}
 }
 
+// skipIfResolves skips a test that needs a name lookup to fail, on a host
+// that answers for names that do not exist. A resolver with a wildcard
+// record or a catch-all search domain does that.
+func skipIfResolves(t *testing.T, name string) {
+	t.Helper()
+	if addrs, err := net.LookupHost(name); err == nil && len(addrs) > 0 { //nolint:noctx
+		t.Skipf("this host resolves %q, so a failed lookup cannot be tested here", name)
+	}
+}
+
 func TestNewSecureClientNilIPNotErrPrivateIP(t *testing.T) {
+	skipIfResolves(t, "not-an-ip")
 	client := NewSecureClient()
 	transport := client.Transport.(*http.Transport)
 
@@ -281,6 +292,7 @@ func TestValidateURLErrorsHideResolver(t *testing.T) {
 		t.Skip("requires DNS")
 	}
 
+	skipIfResolves(t, "does-not-exist.invalid")
 	err := ValidateURL("https://does-not-exist.invalid/hook")
 	if !errors.Is(err, ErrInvalidURL) {
 		t.Fatalf("ValidateURL() error = %v, want ErrInvalidURL", err)

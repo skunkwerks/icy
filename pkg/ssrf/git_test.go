@@ -314,6 +314,7 @@ func TestValidateGitRemoteErrorsHideResolver(t *testing.T) {
 		t.Skip("requires DNS")
 	}
 
+	skipIfResolves(t, "does-not-exist.invalid")
 	for _, remote := range []string{
 		"https://does-not-exist.invalid/x.git",
 		"git://does-not-exist.invalid/x.git",
