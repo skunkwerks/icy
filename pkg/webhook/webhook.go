@@ -155,9 +155,17 @@ func SendEvent(ctx context.Context, payload EventPayload) error {
 	return errors.Join(errs...)
 }
 
+// ErrWebhookInactive is returned when a delivery is asked for on a webhook
+// that is switched off.
+var ErrWebhookInactive = errors.New("the webhook is not active, switch it on first")
+
 // Redeliver queues a new delivery of a recorded one. It gets a new delivery
-// ID and the request body is sent again unchanged.
+// ID and the request body is sent again unchanged. A webhook that is
+// switched off is refused, since the worker drops what is queued for it.
 func Redeliver(ctx context.Context, w models.Webhook, d models.WebhookDelivery) error {
+	if !w.Active {
+		return ErrWebhookInactive
+	}
 	dbx := db.FromContext(ctx)
 	datastore := store.FromContext(ctx)
 

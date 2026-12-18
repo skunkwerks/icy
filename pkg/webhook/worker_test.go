@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -647,5 +648,56 @@ func TestRedeliverQueuesNewDelivery(t *testing.T) {
 	}
 	if _, err := uuid.Parse(rcv.requests[1].Header.Get("X-Icy-Delivery")); err != nil {
 		t.Error("redelivery has no delivery ID")
+	}
+}
+
+// TestQueueDropsDeliveryOfSwitchedOffWebhook checks that a delivery that
+// was queued before its webhook was switched off is not sent.
+func TestQueueDropsDeliveryOfSwitchedOffWebhook(t *testing.T) {
+	e := newQueueEnv(t)
+	rcv := newReceiver(t)
+	hook := e.addWebhook(rcv.URL, "", EventPush)
+	e.push()
+	if len(e.queued(hook)) != 1 {
+		t.Fatal("event not queued")
+	}
+	if err := e.store.UpdateWebhookByID(e.ctx, e.db, e.repoID, hook, rcv.URL, "", int(ContentTypeJSON), false); err != nil {
+		t.Fatal(err)
+	}
+
+	e.worker().ProcessDue(e.ctx)
+	if rcv.count() != 0 {
+		t.Errorf("receiver got %d requests from a switched-off webhook", rcv.count())
+	}
+	if got := len(e.queued(hook)); got != 0 {
+		t.Errorf("%d deliveries left in the queue", got)
+	}
+}
+
+// TestRedeliverRefusesSwitchedOffWebhook checks that redeliver says so when
+// the webhook is off. The worker would drop the delivery without a trace.
+func TestRedeliverRefusesSwitchedOffWebhook(t *testing.T) {
+	e := newQueueEnv(t)
+	rcv := newReceiver(t)
+	hook := e.addWebhook(rcv.URL, "", EventPush)
+	e.push()
+	e.worker().ProcessDue(e.ctx)
+	ds := e.delivered(hook)
+	if len(ds) != 1 {
+		t.Fatalf("recorded %d deliveries, want 1", len(ds))
+	}
+
+	if err := e.store.UpdateWebhookByID(e.ctx, e.db, e.repoID, hook, rcv.URL, "", int(ContentTypeJSON), false); err != nil {
+		t.Fatal(err)
+	}
+	wh, err := e.store.GetWebhookByID(e.ctx, e.db, e.repoID, hook)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Redeliver(e.ctx, wh, ds[0]); !errors.Is(err, ErrWebhookInactive) {
+		t.Fatalf("Redeliver on a switched-off webhook = %v, want ErrWebhookInactive", err)
+	}
+	if got := len(e.queued(hook)); got != 0 {
+		t.Errorf("%d deliveries queued for a switched-off webhook", got)
 	}
 }

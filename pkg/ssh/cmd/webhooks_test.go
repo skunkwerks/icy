@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -98,4 +99,57 @@ func TestWebhookDeliveriesAreScopedToRepository(t *testing.T) {
 	if !strings.Contains(stdout, secretBody) {
 		t.Errorf("owner could not read own delivery body, got: %q", stdout)
 	}
+}
+
+// TestWebhookDeleteAndRedeliver covers the two webhook commands whose
+// success had no test: redeliver queues one new delivery, and delete removes
+// the webhook.
+func TestWebhookDeleteAndRedeliver(t *testing.T) {
+	is := is.New(t)
+	ctx, be := newAuthTestContext(t)
+	ownerCtx := withUser(t, ctx, be, "owner", false)
+	owner := proto.UserFromContext(ownerCtx)
+	repo, err := be.CreateRepository(ownerCtx, "app", owner, proto.RepositoryOptions{})
+	is.NoErr(err)
+	is.NoErr(be.CreateWebhook(ownerCtx, repo, "http://example.com/hook", webhook.ContentTypeJSON, "", []webhook.Event{webhook.EventPush}, true, backend.WebhookOptions{}))
+	hooks, err := be.ListWebhooks(ownerCtx, repo)
+	is.NoErr(err)
+	is.Equal(len(hooks), 1)
+	hookID := strconv.FormatInt(hooks[0].ID, 10)
+
+	deliveryID := uuid.MustParse("00000000-0000-0000-0000-000000000002")
+	is.NoErr(store.FromContext(ctx).CreateWebhookDelivery(
+		ctx, db.FromContext(ctx), deliveryID, hooks[0].ID, int(webhook.EventPush),
+		"http://example.com/hook", "POST", nil,
+		"Content-Type: application/json\n", `{"event":"push"}`, 500, "", "",
+	))
+
+	// Redeliver queues the same body again.
+	_, _, err = runRepoOutput(t, ownerCtx, "webhook", "deliveries", "redeliver", "app", hookID, deliveryID.String())
+	is.NoErr(err)
+	pending, err := be.ListPendingWebhookDeliveries(ownerCtx, repo, hooks[0].ID)
+	is.NoErr(err)
+	is.Equal(len(pending), 1)
+
+	// A delivery that does not exist, or belongs to no webhook of the
+	// repository, is refused.
+	_, _, err = runRepoOutput(t, ownerCtx, "webhook", "deliveries", "redeliver", "app", hookID, "00000000-0000-0000-0000-00000000ffff")
+	is.True(err != nil)
+	_, _, err = runRepoOutput(t, ownerCtx, "webhook", "deliveries", "redeliver", "app", "9999", deliveryID.String())
+	is.True(err != nil)
+
+	// So is a webhook that is switched off.
+	_, _, err = runRepoOutput(t, ownerCtx, "webhook", "update", "app", hookID, "--active", "false")
+	is.NoErr(err)
+	_, _, err = runRepoOutput(t, ownerCtx, "webhook", "deliveries", "redeliver", "app", hookID, deliveryID.String())
+	is.True(errors.Is(err, webhook.ErrWebhookInactive))
+
+	// Delete removes the webhook. A second delete finds nothing.
+	_, _, err = runRepoOutput(t, ownerCtx, "webhook", "delete", "app", hookID)
+	is.NoErr(err)
+	hooks, err = be.ListWebhooks(ownerCtx, repo)
+	is.NoErr(err)
+	is.Equal(len(hooks), 0)
+	_, _, err = runRepoOutput(t, ownerCtx, "webhook", "delete", "app", hookID)
+	is.True(err != nil)
 }

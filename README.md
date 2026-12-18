@@ -1167,6 +1167,10 @@ The first attempt is logged under its `X-Icy-Delivery` UUID. Each retry
 gets its own log entry, and its request headers show the shared
 `X-Icy-Delivery`.
 
+A webhook that is switched off sends nothing. Deliveries that were still
+queued for it are dropped, and `redeliver` is refused until it is switched
+on again.
+
 #### Webhooks to a private network
 
 Icy refuses webhook URLs that point at private, loopback, link-local,
