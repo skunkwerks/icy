@@ -251,9 +251,11 @@ webhook:
   # Private or internal networks that webhooks may reach, such as a CI
   # server on the LAN. Entries are CIDR prefixes or single IP addresses.
   allowed_networks: []
-  # How many times a delivery is tried before it is given up.
+  # How many times a delivery is tried before it is given up. 0 means the
+  # default of 5. Use 1 for no retries.
   max_attempts: 5
-  # The wait after the first failed attempt. It doubles after each failure.
+  # The wait after the first failed attempt. It doubles after each failure,
+  # up to 24 hours. 0 means the default of 2m.
   retry_backoff: "2m0s"
 
 # The stats server configuration.
@@ -877,6 +879,9 @@ ssh -p 23231 localhost repo release delete myrepo v1.2.0 icy-1.2.0.tar.gz
 ssh -p 23231 localhost repo release delete myrepo v1.2.0
 ```
 
+Listing needs read access to the repository. Deleting needs `read-write`
+access.
+
 A single file can also be deleted over HTTP with
 `curl -X DELETE -H "Authorization: token $ICY_TOKEN" <file URL>`.
 
@@ -896,7 +901,10 @@ A single file can also be deleted over HTTP with
 - Tags are 1 to 255 bytes, with no space, control character,
   `~ ^ : ? * [ \`, `..` or `@{`. They do not start with `-` or `/`, do not
   end with `/` or `.`, have no empty part, no part starting with `.` and no
-  part ending in `.lock` or `.git`.
+  part ending in `.lock` or `.git`. A tag is valid UTF-8, and is not `@`
+  alone.
+- A URL with an encoded slash, backslash, dot or NUL (`%2f`, `%5c`, `%2e`,
+  `%00`) is refused.
 - Writes take only the `Authorization` header: `token <token>`,
   `Bearer <jwt>`, or basic auth with the token as user or password. The web
   UI session cookie is never enough, and an anonymous caller can never
@@ -910,34 +918,66 @@ To give CI a token that can only upload to one repository, make a user for
 CI, add it as a `read-write` collaborator on that one repository, and
 create the token as that user.
 
+For a token that expires after one hour and works on the repositories you
+list and on nothing else, ask for a JWT and send it as `Bearer`:
+
+```sh
+JWT=$(ssh -p 23231 localhost jwt myrepo)
+curl -fsS -T icy-1.2.0.tar.gz -H "Authorization: Bearer $JWT" \
+  https://icy.example/myrepo/releases/v1.2.0/icy-1.2.0.tar.gz
+```
+
+It has your own access to those repositories.
+
 Set `releases.enabled: false`, or `ICY_RELEASES_ENABLED=false`, to turn
 release files off. The server then has no release URLs. A download answers
-404, an upload is refused, and the web UI has no releases tab.
+404. An upload answers 405, or 404 when the web UI is off too. The web UI
+has no releases tab, and `repo release list` and `delete` are refused.
+Stored files are kept, and are served again when releases are turned back
+on.
+
+#### Storage and backups
+
+Files are stored in `data/releases/<repository id>/objects/`, under the id
+of their database row and never under a tag or a file name. Their rows are
+in the database. Back up `data/releases` together with the database: a row
+without its file answers 404.
+
+Deleting a repository removes its release files for good. Renaming a
+repository keeps them, and they then answer at the new name only.
 
 #### Status codes
 
 | Situation | Answer |
 |---|---|
-| malformed URL | 404 |
+| malformed URL, or a tag or file name that breaks the rules | 404 |
+| a method other than `GET`, `HEAD`, `PUT` or `DELETE` | 405 |
 | anonymous, keyless access off | 401 |
-| bad credentials | 403 |
+| wrong password, or a JWT that is bad or made for another repository | 403 |
 | repository missing or not readable, anonymous | 401 |
 | repository missing or not readable, signed in | 404 |
 | write, anonymous | 401 |
 | write, less than `read-write` | 403 |
 | no such tag, no such file | 404 |
 | file already exists | 409 |
-| empty body, malformed checksum | 400 |
+| empty body, malformed checksum, upload cut short | 400 |
 | over the size limit | 413 |
 | upload sends nothing for two minutes | 408 |
 | checksum does not match | 422 |
+| file stored | 201 |
+| file deleted | 204 |
+
+The first row that fits gives the answer. An unknown or expired `token` is
+not a row of its own. The caller then counts as anonymous, so a download
+from a public repository still works and everything else answers 401.
 
 A private repository you cannot read and a repository that does not exist
 answer the same, so the answers do not reveal which names exist.
 
 #### Not supported
 
-- tokens limited to one repository or to uploads only
+- long-lived tokens limited to one repository, and tokens limited to
+  uploads only
 - release notes, drafts, prereleases, a "latest" alias
 - upload over SSH, resumable or multipart uploads
 - deleting a whole release over HTTP, since a tag can contain slashes and
@@ -998,6 +1038,9 @@ ssh -p 23231 localhost repo webhook update icy 1 --url https://ci2.example.com/h
 ssh -p 23231 localhost repo webhook update icy 1 --active=false
 ```
 
+A repository can have one webhook for each URL. `-e` picks the events, and
+a webhook with no events is never sent.
+
 #### Events
 
 Pass one or more of these to `-e`:
@@ -1034,7 +1077,19 @@ fields:
 - `before` is the commit the ref pointed at before the push. It is all
   zeros when the push created the ref.
 - `after` is the commit the ref points at now. Build this one.
-- `commits` lists up to 20 of the pushed commits, newest first.
+- `commits` lists up to 20 of the pushed commits, newest first. For a ref
+  that the push created, `before` is all zeros and there is nothing to
+  compare with, so it lists the 20 newest commits of the ref.
+
+The other events add these fields:
+
+- `branch_tag_create` and `branch_tag_delete`: `ref`, `before`, `after`,
+  `created` and `deleted`.
+- `collaborator`: `action`, which is `added` or `removed`, `access_level`,
+  and `collaborator` with the `id` and `username` of the user.
+- `repository`: `action`, which is `rename` or `default_branch_change`.
+- `repository_visibility_change`: `action`, which is `visibility_change`.
+  The new state is in `repository.private`.
 
 A trimmed push payload looks like this:
 
@@ -1130,7 +1185,9 @@ other status, a timeout, or a connection error counts as a failure. Each
 attempt times out after 30 seconds. After a failure Icy waits and tries
 again, and the wait doubles each time. With the defaults it tries five
 times, waiting 2, 4, 8, and 16 minutes, so it gives up about 30 minutes
-after the push. One failing webhook does not delay the others.
+after the push. The wait is never longer than 24 hours. Icy sends at most
+four deliveries at once, so one failing webhook does not delay the others
+unless four receivers hang at the same time.
 
 For a webhook with a bearer token, a `401` or `403` answer is not retried.
 It means that the receiver refused the token, and sending it again will not
@@ -1140,7 +1197,8 @@ retried like any other failure.
 
 The queue lives in the database, so deliveries survive a restart of the
 server. A delivery that was in flight when the server stopped is sent again
-when it starts.
+when it starts. After a crash that takes up to two minutes, and the attempt
+that was cut off counts as one of the tries.
 
 Change the retry policy in `config.yaml`, or with `ICY_WEBHOOK_MAX_ATTEMPTS`
 and `ICY_WEBHOOK_RETRY_BACKOFF`:
@@ -1151,8 +1209,13 @@ webhook:
   retry_backoff: "2m"
 ```
 
+A value of `0` means the default for both settings. Use `max_attempts: 1`
+for no retries.
+
 Every attempt is kept in the delivery log. Only repo admins can read it,
-because it has the full request and response.
+because it has the full request and response. A response body is cut at 64
+KiB. The log is never pruned: its entries go only when the webhook or the
+repository is deleted.
 
 ```sh
 # List deliveries of webhook 1. ✅ is a 2xx answer, ❌ is a failure,
@@ -1197,8 +1260,9 @@ Or use `ICY_WEBHOOK_ALLOWED_NETWORKS="10.0.10.0/24,192.168.1.20"`.
 
 Hostnames are not accepted in the list. A webhook URL may still use a
 hostname, but only if every address it resolves to is public or in the
-list. Icy connects to the address that it checked, so a DNS change after
-the check cannot send the request somewhere else. Names such as
+list. When it sends, Icy looks the name up again, checks the first address
+and connects to that one, so a DNS change after the check cannot send the
+request somewhere else. Names such as
 `localhost` follow the same rule as the loopback addresses: they are
 refused unless `127.0.0.1` or `::1` is in the list. Keep the list as small
 as you can. Every repo admin can send requests to anything in it.
@@ -1226,6 +1290,8 @@ ssh -p 23231 localhost repo webhook create icy https://ci.example.com/hook \
 # Remove the token
 ssh -p 23231 localhost repo webhook update icy 1 --no-bearer
 ```
+
+A token is 1 to 4096 printable ASCII characters, with no spaces.
 
 A webhook with a token must use `https`. The only exception is a URL
 whose address is in `webhook.allowed_networks`, such as a CI server on
@@ -1313,7 +1379,9 @@ Each push to a branch then starts a build with a body like this:
 ```
 
 `message` and `author` come from the newest pushed commit. `icy_delivery`
-is the `X-Icy-Delivery` UUID, so you can match a build to its delivery.
+is the `X-Icy-Delivery` UUID, so you can match a build to its delivery. A
+`redeliver` sends the old body again with a new `X-Icy-Delivery` header, so
+the two then differ.
 
 A tag push starts a build of the tag. Icy puts the tag name in `branch`,
 which is how the Buildkite API builds a tag, and sets `commit` to the
@@ -1495,8 +1563,9 @@ in any letter case. So `login` and `Login/tools` are refused, but `team/login`
 is fine.
 
 A repository created before this rule keeps working over SSH, git over HTTP
-and in the TUI. The web UI does not show it, it has no release files, and the
-server logs a warning for it at startup. Rename it to show it in the web UI.
+and in the TUI. The web UI does not show it and it has no release files.
+When the web UI is on, the server logs a warning for it at startup. Rename it
+to show it in the web UI.
 A name with a `releases` segment, such as `team/releases`, still clones,
 fetches and pushes over HTTP, with or without the `.git` suffix.
 
@@ -1625,6 +1694,11 @@ If you’re curious about the inner workings of this problem have a look at:
   logs a warning for each at startup.
 - A proxy in front of Icy with rules on root paths such as `/login` needs
   updating.
+- Release files are on after an upgrade, with a limit of 1 GiB for one
+  file. Set `releases.enabled: false` to turn them off. Back up
+  `data/releases` together with the database.
+- A webhook bearer token needs a key in the environment of the server, in
+  `ICY_SECRETS_KEY`. See [Bearer tokens](#bearer-tokens).
 
 ## Contributing
 

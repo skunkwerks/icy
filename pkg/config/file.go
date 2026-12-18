@@ -200,10 +200,12 @@ webhook:
     # - "192.168.1.20"
 {{- end }}
 
-  # How many times a delivery is tried before it is given up.
+  # How many times a delivery is tried before it is given up. 0 means the
+  # default of 5. Use 1 for no retries.
   max_attempts: {{ .Webhook.MaxAttempts }}
 
-  # The wait after the first failed attempt. It doubles after each failure.
+  # The wait after the first failed attempt. It doubles after each failure,
+  # up to 24 hours. 0 means the default of 2m.
   retry_backoff: "{{ .Webhook.RetryBackoff }}"
 
 # Additional admin keys.
