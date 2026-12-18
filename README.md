@@ -1242,6 +1242,13 @@ Icy encrypts tokens with AES-256-GCM before it stores them. The key is in
 starts, with mode `0600`. The key is never stored in the database, so a
 copy of the database alone does not reveal the tokens.
 
+Only bearer tokens are encrypted. The webhook URL and the `--secret` that
+signs the payload are stored as you give them, and `--secret` is passed on
+the command line. The commands hide a password in a URL such as
+`https://user:password@host/` when they print it. They cannot hide a secret
+in the query string, and every admin of the repository can read the URL.
+Put a secret in a bearer token where the receiver accepts one.
+
 Back up `secrets.key` together with the database. If you restore the
 database without it, Icy still starts, and logs an error. It does not make
 a new key while webhooks have tokens, and it never sends a webhook without

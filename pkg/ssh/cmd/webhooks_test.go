@@ -153,3 +153,45 @@ func TestWebhookDeleteAndRedeliver(t *testing.T) {
 	_, _, err = runRepoOutput(t, ownerCtx, "webhook", "delete", "app", hookID)
 	is.True(err != nil)
 }
+
+// TestWebhookURLPasswordIsHidden checks that a password in a webhook URL is
+// not printed by the commands that show the URL. Every admin of the
+// repository can run them.
+func TestWebhookURLPasswordIsHidden(t *testing.T) {
+	is := is.New(t)
+	ctx, be := newAuthTestContext(t)
+	ownerCtx := withUser(t, ctx, be, "owner", false)
+	owner := proto.UserFromContext(ownerCtx)
+	repo, err := be.CreateRepository(ownerCtx, "app", owner, proto.RepositoryOptions{})
+	is.NoErr(err)
+	const withPassword = "https://ci:hunter2@example.com/hook?job=build"
+	is.NoErr(be.CreateWebhook(ownerCtx, repo, withPassword, webhook.ContentTypeJSON, "", []webhook.Event{webhook.EventPush}, true, backend.WebhookOptions{}))
+	hooks, err := be.ListWebhooks(ownerCtx, repo)
+	is.NoErr(err)
+	hookID := strconv.FormatInt(hooks[0].ID, 10)
+
+	deliveryID := uuid.MustParse("00000000-0000-0000-0000-000000000003")
+	is.NoErr(store.FromContext(ctx).CreateWebhookDelivery(
+		ctx, db.FromContext(ctx), deliveryID, hooks[0].ID, int(webhook.EventPush),
+		withPassword, "POST", nil, "Content-Type: application/json\n", `{}`, 200, "", "",
+	))
+
+	for _, args := range [][]string{
+		{"webhook", "list", "app"},
+		{"webhook", "info", "app", hookID},
+		{"webhook", "deliveries", "get", "app", hookID, deliveryID.String()},
+	} {
+		out, _, err := runRepoOutput(t, ownerCtx, args...)
+		is.NoErr(err)
+		if strings.Contains(out, "hunter2") {
+			t.Errorf("%v prints the password: %s", args, out)
+		}
+		// The rest of the URL is still there.
+		is.True(strings.Contains(out, "example.com/hook"))
+	}
+
+	// The stored URL is unchanged, so deliveries still use the password.
+	got, err := be.Webhook(ownerCtx, repo, hooks[0].ID)
+	is.NoErr(err)
+	is.Equal(got.URL, withPassword)
+}

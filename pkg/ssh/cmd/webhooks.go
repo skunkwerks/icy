@@ -3,6 +3,7 @@ package cmd
 import (
 	"fmt"
 	"io"
+	neturl "net/url"
 	"strconv"
 	"strings"
 
@@ -74,7 +75,7 @@ func webhookListCommand() *cobra.Command {
 
 				table = table.Row(
 					strconv.FormatInt(h.ID, 10),
-					utils.Sanitize(h.URL),
+					displayURL(h.URL),
 					strings.Join(events, ","),
 					webhook.FormatOf(h.Format).String(),
 					webhookAuth(h),
@@ -332,6 +333,20 @@ func readBearerToken(cmd *cobra.Command) (string, error) {
 	return token, nil
 }
 
+// displayURL is a webhook URL as the commands print it. A password in the
+// URL is replaced, since every admin of the repository can read the output.
+// A secret in the query string cannot be told apart and is shown.
+func displayURL(raw string) string {
+	u, err := neturl.Parse(raw)
+	if err != nil || u.User == nil {
+		return utils.Sanitize(raw)
+	}
+	if _, has := u.User.Password(); !has {
+		return utils.Sanitize(raw)
+	}
+	return utils.Sanitize(u.Redacted())
+}
+
 // webhookAuth describes a webhook's authentication without showing it.
 func webhookAuth(h webhook.Hook) string {
 	if h.BearerToken != "" {
@@ -375,7 +390,7 @@ func webhookInfoCommand() *cobra.Command {
 
 			out := cmd.OutOrStdout()
 			fmt.Fprintf(out, "ID: %d\n", h.ID)                               //nolint:errcheck
-			fmt.Fprintf(out, "URL: %s\n", utils.Sanitize(h.URL))             //nolint:errcheck
+			fmt.Fprintf(out, "URL: %s\n", displayURL(h.URL))                 //nolint:errcheck
 			fmt.Fprintf(out, "Events: %s\n", strings.Join(events, ","))      //nolint:errcheck
 			fmt.Fprintf(out, "Format: %s\n", webhook.FormatOf(h.Format))     //nolint:errcheck
 			fmt.Fprintf(out, "Content Type: %s\n", h.ContentType)            //nolint:errcheck
@@ -528,12 +543,12 @@ func webhookDeliveriesGetCommand() *cobra.Command {
 			}
 
 			out := cmd.OutOrStdout()
-			fmt.Fprintf(out, "ID: %s\n", del.ID)                             //nolint:errcheck
-			fmt.Fprintf(out, "Event: %s\n", del.Event)                       //nolint:errcheck
-			fmt.Fprintf(out, "Request URL: %s\n", del.RequestURL)            //nolint:errcheck
-			fmt.Fprintf(out, "Request Method: %s\n", del.RequestMethod)      //nolint:errcheck
-			fmt.Fprintf(out, "Request Error: %s\n", del.RequestError.String) //nolint:errcheck
-			fmt.Fprintf(out, "Request Headers:\n")                           //nolint:errcheck
+			fmt.Fprintf(out, "ID: %s\n", del.ID)                              //nolint:errcheck
+			fmt.Fprintf(out, "Event: %s\n", del.Event)                        //nolint:errcheck
+			fmt.Fprintf(out, "Request URL: %s\n", displayURL(del.RequestURL)) //nolint:errcheck
+			fmt.Fprintf(out, "Request Method: %s\n", del.RequestMethod)       //nolint:errcheck
+			fmt.Fprintf(out, "Request Error: %s\n", del.RequestError.String)  //nolint:errcheck
+			fmt.Fprintf(out, "Request Headers:\n")                            //nolint:errcheck
 			reqHeaders := strings.Split(del.RequestHeaders, "\n")
 			for _, h := range reqHeaders {
 				fmt.Fprintf(out, "  %s\n", h) //nolint:errcheck
