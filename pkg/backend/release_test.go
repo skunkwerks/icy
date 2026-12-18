@@ -671,6 +671,34 @@ repos: []
 	is.Equal(manifest[1].Name, "f.txt")
 }
 
+// TestReleaseStaleUploadsRemoved checks that the temp files of uploads that
+// a crash cut short are removed at start, and that stored files are not.
+func TestReleaseStaleUploadsRemoved(t *testing.T) {
+	is := is.New(t)
+	f := newReleaseFixture(t)
+
+	// Nothing to do before any upload.
+	n, err := f.be.RemoveStaleReleaseUploads()
+	is.NoErr(err)
+	is.Equal(n, 0)
+
+	_, err = f.upload("v1", "f.txt", "hello", "")
+	is.NoErr(err)
+	incomplete := filepath.Join(f.be.releaseDir(f.repo.ID()), "incomplete")
+	is.NoErr(os.MkdirAll(incomplete, 0o755))
+	for _, name := range []string{"0123abcd", "4567ef01"} {
+		is.NoErr(os.WriteFile(filepath.Join(incomplete, name), []byte("half an upload"), 0o600))
+	}
+
+	n, err = f.be.RemoveStaleReleaseUploads()
+	is.NoErr(err)
+	is.Equal(n, 2)
+	is.Equal(len(f.dirEntries(t, "incomplete")), 0)
+	is.Equal(len(f.dirEntries(t, "objects")), 1)
+	_, body := readAsset(t, f, "v1", "f.txt")
+	is.Equal(body, "hello")
+}
+
 func TestReleasesDisabled(t *testing.T) {
 	is := is.New(t)
 	f := newReleaseFixture(t)

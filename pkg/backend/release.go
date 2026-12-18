@@ -328,12 +328,38 @@ func (d *Backend) CreateReleaseAsset(ctx context.Context, repo proto.Repository,
 	return releaseAssetFromModel(m), nil
 }
 
+// releaseTempDir is where an upload is written before it has a row.
+const releaseTempDir = "incomplete"
+
+// RemoveStaleReleaseUploads removes the temp files of uploads that did not
+// finish, and returns how many it removed. An upload that fails removes its
+// own file, but a crash or a kill leaves it behind. Call this only at
+// server start, before any upload can be running.
+func (d *Backend) RemoveStaleReleaseUploads() (int, error) {
+	stale, err := filepath.Glob(filepath.Join(d.cfg.DataPath, "releases", "*", releaseTempDir, "*"))
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, p := range stale {
+		if err := os.Remove(p); err != nil {
+			d.logger.Error("failed to remove an unfinished release upload", "path", p, "err", err)
+			continue
+		}
+		n++
+	}
+	if n > 0 {
+		d.logger.Info("removed unfinished release uploads", "files", n)
+	}
+	return n, nil
+}
+
 func randomReleaseTempName() (string, error) {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
 		return "", err
 	}
-	return path.Join("incomplete", hex.EncodeToString(b)), nil
+	return path.Join(releaseTempDir, hex.EncodeToString(b)), nil
 }
 
 // ReleaseAssets returns every release file of a repository, ordered by tag

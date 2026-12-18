@@ -76,6 +76,12 @@ var (
 				return fmt.Errorf("secrets key: %w", err)
 			}
 
+			// A crash in the middle of a release upload leaves its temp
+			// file behind. No upload is running yet, so remove them.
+			if _, err := backend.FromContext(ctx).RemoveStaleReleaseUploads(); err != nil {
+				return fmt.Errorf("release uploads: %w", err)
+			}
+
 			// The backend holds the config from the context, so the
 			// flag has to land there.
 			if err := config.FromContext(ctx).SetStateSource(stateSource); err != nil {
