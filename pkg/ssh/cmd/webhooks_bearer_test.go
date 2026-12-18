@@ -32,17 +32,20 @@ func runRepoStdin(t *testing.T, ctx context.Context, stdin string, args ...strin
 	return outBuf.String(), err
 }
 
-// newWebhookTestContext is newAuthTestContext with a secrets key, as icy
-// serve makes on start, and loopback in webhook.allowed_networks.
+// newWebhookTestContext is newAuthTestContext with a secrets key, as the
+// server gets from its environment, and loopback in
+// webhook.allowed_networks.
 func newWebhookTestContext(t *testing.T) (context.Context, *backend.Backend) {
 	t.Helper()
 	ctx, be := newAuthTestContext(t)
 	cfg := config.FromContext(ctx)
 	cfg.Webhook.AllowedNetworks = []string{"127.0.0.1"}
-	if err := cfg.Validate(); err != nil {
+	key, err := secrets.NewKey()
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := be.EnsureSecretsKey(ctx); err != nil {
+	cfg.SecretsKey = secrets.EncodeKey(key)
+	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}
 	return ctx, be
@@ -99,9 +102,9 @@ func TestWebhookBearerTokenServerAdminOnly(t *testing.T) {
 	sealed := storedWebhook(t, ctx, repo, id).BearerToken
 	is.True(strings.HasPrefix(sealed, "v1:"))
 	is.True(!strings.Contains(sealed, token))
-	key, err := secrets.LoadKey(secrets.KeyPath(config.FromContext(ctx).DataPath))
+	keys, err := config.FromContext(ctx).Secrets()
 	is.NoErr(err)
-	plain, err := secrets.Decrypt(key, sealed)
+	plain, err := keys.Open(sealed)
 	is.NoErr(err)
 	is.Equal(string(plain), token)
 

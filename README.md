@@ -296,6 +296,8 @@ name all in uppercase. Here are some examples:
 - `ICY_ANON_ACCESS`: Overrides the `anon-access` setting (see [Authentication](#authentication))
 - `ICY_ALLOW_KEYLESS`: Overrides the `allow-keyless` setting (see [Authentication](#authentication))
 - `ICY_DEFAULT_REPO`: Repository name to create on boot if missing
+- `ICY_SECRETS_KEY`: The key that encrypts webhook bearer tokens, 32 bytes in base64. It is read from the environment only (see [Bearer tokens](#bearer-tokens))
+- `ICY_SECRETS_KEY_OLD`: The key that `ICY_SECRETS_KEY` replaces, while the key is being changed
 - `ICY_RELEASES_ENABLED`: Turn release files on or off (see [Releases](#releases))
 - `ICY_RELEASES_MAX_FILE_SIZE`: Largest release file accepted, in bytes, 0 for no limit
 - `ICY_STATE_SOURCE`: Where users, repositories and access come from, `db` or `config` (see [Users and Repositories in config.yaml](#users-and-repositories-in-configyaml))
@@ -1237,10 +1239,34 @@ URL you gave.
 webhook has a token. They never show the token. The delivery log shows
 `Authorization: Bearer [REDACTED]`.
 
-Icy encrypts tokens with AES-256-GCM before it stores them. The key is in
-`secrets.key` in the data directory. Icy makes it the first time it
-starts, with mode `0600`. The key is never stored in the database, so a
-copy of the database alone does not reveal the tokens.
+Icy encrypts tokens with AES-256-GCM before it stores them. The key comes
+from the environment of the server, in `ICY_SECRETS_KEY`. Icy never writes
+the key to disk and never stores it in the database, so a copy of the data
+directory alone does not reveal the tokens. The key cannot be set in
+`config.yaml`.
+
+Make a key once. This prints 32 random bytes in base64:
+
+```sh
+icy admin generate-secrets-key
+```
+
+Keep the key where you keep the other secrets of the server, and start Icy
+with it:
+
+```sh
+ICY_SECRETS_KEY="<the key>" icy serve
+```
+
+Icy takes the key out of its own environment once it has read it, so that
+the git processes and hooks that it starts do not get it.
+
+Without `ICY_SECRETS_KEY` Icy still starts. A token cannot be set then, and
+a webhook that has a token is not sent, since Icy never sends a webhook
+without its token. Those deliveries fail until Icy is started with the key.
+If the key is lost, clear each token with `--no-bearer`, start Icy with a
+new key, and set the tokens again. A key that is not 32 bytes in base64
+stops Icy at start.
 
 Only bearer tokens are encrypted. The webhook URL and the `--secret` that
 signs the payload are stored as you give them, and `--secret` is passed on
@@ -1249,21 +1275,16 @@ the command line. The commands hide a password in a URL such as
 in the query string, and every admin of the repository can read the URL.
 Put a secret in a bearer token where the receiver accepts one.
 
-Back up `secrets.key` together with the database. If you restore the
-database without it, Icy still starts, and logs an error. It does not make
-a new key while webhooks have tokens, and it never sends a webhook without
-its token, so those deliveries fail. Restore the key. Or clear each token
-with `--no-bearer`, restart Icy so that it makes a new key, and set the
-tokens again.
+To change the key:
 
-To change the key, stop Icy and run:
-
-```sh
-icy admin rotate-secrets-key
-```
-
-This encrypts every token again with a new key, in one transaction, and
-then replaces `secrets.key`.
+1. Make a new key with `icy admin generate-secrets-key`.
+2. Restart Icy with the new key in `ICY_SECRETS_KEY` and the key that it
+   replaces in `ICY_SECRETS_KEY_OLD`. Icy seals new tokens with the new key
+   and opens tokens with either.
+3. Run `icy admin rotate-secrets-key` with the same two variables set. It
+   seals every token with the new key, in one transaction. A token that
+   neither key opens stops it, and nothing is changed.
+4. Restart Icy without `ICY_SECRETS_KEY_OLD`.
 
 #### Example: Buildkite
 

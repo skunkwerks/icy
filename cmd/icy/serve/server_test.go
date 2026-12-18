@@ -17,6 +17,7 @@ import (
 	"github.com/skunkwerks/icy/pkg/db"
 	"github.com/skunkwerks/icy/pkg/db/migrate"
 	"github.com/skunkwerks/icy/pkg/proto"
+	"github.com/skunkwerks/icy/pkg/secrets"
 	"github.com/skunkwerks/icy/pkg/store"
 	"github.com/skunkwerks/icy/pkg/store/database"
 	_ "modernc.org/sqlite" // sqlite driver
@@ -236,5 +237,18 @@ func TestEnsureDefaultRepoReservedNameSkipped(t *testing.T) {
 			is.NoErr(err)
 			is.Equal(len(repos), 0)
 		})
+	}
+}
+
+// TestDropSecretsFromEnv checks that the server takes its secrets keys out
+// of its own environment, so that the processes it starts do not get them.
+func TestDropSecretsFromEnv(t *testing.T) {
+	t.Setenv(secrets.EnvKey, "current")
+	t.Setenv(secrets.EnvOldKey, "old")
+	dropSecretsFromEnv()
+	for _, name := range []string{secrets.EnvKey, secrets.EnvOldKey} {
+		if _, set := os.LookupEnv(name); set {
+			t.Errorf("%s is still in the environment", name)
+		}
 	}
 }

@@ -1,10 +1,11 @@
 // Package secrets encrypts small values, such as webhook bearer tokens,
 // before they go into the database.
 //
-// The key lives in a file in the data directory and never in the database,
-// so a copy of the database alone does not reveal the values. Values are
-// sealed with AES-256-GCM and a random nonce, and carry a version prefix so
-// the scheme can change later.
+// The key comes from the environment of the server, as ICY_SECRETS_KEY. It
+// is never written to disk by Icy and never stored in the database, so a
+// copy of the data directory alone does not reveal the values. Values are
+// sealed with AES-256-GCM and a random nonce, and have a version prefix so
+// that the scheme can change later.
 package secrets
 
 import (
@@ -14,15 +15,16 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"io/fs"
-	"os"
-	"path/filepath"
 	"strings"
 )
 
 const (
-	// KeyFile is the name of the key file in the data directory.
-	KeyFile = "secrets.key"
+	// EnvKey is the environment variable with the current key. It seals
+	// new values and opens stored ones.
+	EnvKey = "ICY_SECRETS_KEY"
+	// EnvOldKey is the environment variable with the key that was current
+	// before. It only opens stored values, while a key is being changed.
+	EnvOldKey = "ICY_SECRETS_KEY_OLD"
 	// KeySize is the length of the key in bytes. It selects AES-256.
 	KeySize = 32
 
@@ -32,19 +34,15 @@ const (
 )
 
 var (
-	// ErrNoKey is returned when the key file does not exist.
-	ErrNoKey = errors.New("secrets key file does not exist")
-	// ErrBadKey is returned when the key file is not KeySize bytes.
-	ErrBadKey = errors.New("secrets key file is not 32 bytes")
+	// ErrNoKey is returned when a value has to be sealed or opened and the
+	// server was given no key.
+	ErrNoKey = errors.New("no secrets key, set " + EnvKey)
+	// ErrBadKey is returned for a key that is not KeySize bytes in base64.
+	ErrBadKey = errors.New("a secrets key is 32 bytes in base64")
 	// ErrDecrypt is returned when a value cannot be opened: it is
 	// malformed, was changed, or was sealed with another key.
 	ErrDecrypt = errors.New("cannot decrypt value: wrong key or damaged data")
 )
-
-// KeyPath returns the path of the key file in the data directory.
-func KeyPath(dataPath string) string {
-	return filepath.Join(dataPath, KeyFile)
-}
 
 // NewKey returns a new random key.
 func NewKey() ([]byte, error) {
@@ -55,63 +53,89 @@ func NewKey() ([]byte, error) {
 	return key, nil
 }
 
-// LoadKey reads the key file at path. It returns an error wrapping ErrNoKey
-// if the file does not exist.
-func LoadKey(path string) ([]byte, error) {
-	key, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("%w: %s", ErrNoKey, path)
-	}
+// EncodeKey returns the text form of a key, as it goes in the environment.
+func EncodeKey(key []byte) string {
+	return base64.StdEncoding.EncodeToString(key)
+}
+
+// ParseKey reads the text form of a key: KeySize bytes in base64, with or
+// without padding. White space around it is ignored. The error never
+// repeats the text, which may be most of a real key.
+func ParseKey(text string) ([]byte, error) {
+	text = strings.TrimSpace(text)
+	key, err := base64.StdEncoding.DecodeString(text)
 	if err != nil {
-		return nil, fmt.Errorf("read secrets key: %w", err)
+		key, err = base64.RawStdEncoding.DecodeString(text)
 	}
-	if len(key) != KeySize {
-		return nil, fmt.Errorf("%w: %s", ErrBadKey, path)
+	if err != nil || len(key) != KeySize {
+		return nil, ErrBadKey
 	}
 	return key, nil
 }
 
-// WriteKey writes key to a new file at path with mode 0600. It fails if the
-// file already exists.
-func WriteKey(path string, key []byte) error {
-	if len(key) != KeySize {
-		return ErrBadKey
-	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return fmt.Errorf("create secrets key: %w", err)
-	}
-	if _, err := f.Write(key); err != nil {
-		f.Close()       //nolint:errcheck
-		os.Remove(path) //nolint:errcheck
-		return fmt.Errorf("write secrets key: %w", err)
-	}
-	if err := f.Close(); err != nil {
-		os.Remove(path) //nolint:errcheck
-		return fmt.Errorf("write secrets key: %w", err)
-	}
-	return nil
+// Keys are the keys a server was given. Current seals new values. Old, if
+// there is one, is also tried when a value is opened, so that a key can be
+// changed without stopping the server. Either may be nil.
+type Keys struct {
+	Current []byte
+	Old     []byte
 }
 
-// LoadOrCreateKey reads the key file at path, or creates it with a new
-// random key and mode 0600 if it does not exist. It reports whether it
-// created the file.
-func LoadOrCreateKey(path string) ([]byte, bool, error) {
-	key, err := LoadKey(path)
-	if err == nil {
-		return key, false, nil
+// ParseKeys reads the text of the current and the old key. An empty text
+// means that the key was not given, which is not an error.
+func ParseKeys(current, old string) (Keys, error) {
+	var keys Keys
+	var err error
+	if strings.TrimSpace(current) != "" {
+		if keys.Current, err = ParseKey(current); err != nil {
+			return Keys{}, fmt.Errorf("%s: %w", EnvKey, err)
+		}
 	}
-	if !errors.Is(err, ErrNoKey) {
-		return nil, false, err
+	if strings.TrimSpace(old) != "" {
+		if keys.Old, err = ParseKey(old); err != nil {
+			return Keys{}, fmt.Errorf("%s: %w", EnvOldKey, err)
+		}
 	}
-	key, err = NewKey()
-	if err != nil {
-		return nil, false, err
+	return keys, nil
+}
+
+// HasCurrent reports whether there is a key to seal new values with.
+func (k Keys) HasCurrent() bool {
+	return len(k.Current) > 0
+}
+
+// Seal encrypts plaintext with the current key. It returns ErrNoKey when
+// there is none.
+func (k Keys) Seal(plaintext []byte) (string, error) {
+	if !k.HasCurrent() {
+		return "", ErrNoKey
 	}
-	if err := WriteKey(path, key); err != nil {
-		return nil, false, err
+	return Encrypt(k.Current, plaintext)
+}
+
+// Open decrypts a value with the current key, or with the old one.
+func (k Keys) Open(value string) ([]byte, error) {
+	plaintext, _, err := k.OpenWith(value)
+	return plaintext, err
+}
+
+// OpenWith is Open, and also reports whether only the old key opened the
+// value. Such a value should be sealed again with the current key.
+func (k Keys) OpenWith(value string) (plaintext []byte, usedOld bool, err error) {
+	if len(k.Current) == 0 && len(k.Old) == 0 {
+		return nil, false, ErrNoKey
 	}
-	return key, true, nil
+	if len(k.Current) > 0 {
+		if plaintext, err = Decrypt(k.Current, value); err == nil {
+			return plaintext, false, nil
+		}
+	}
+	if len(k.Old) > 0 {
+		if plaintext, err = Decrypt(k.Old, value); err == nil {
+			return plaintext, true, nil
+		}
+	}
+	return nil, false, err
 }
 
 func newGCM(key []byte) (cipher.AEAD, error) {

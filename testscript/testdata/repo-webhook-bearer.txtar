@@ -5,13 +5,15 @@
 # shows it redacted. The receiver runs on loopback in the test process, so
 # no internet is needed.
 
-# allow loopback only, then start icy serve
+# allow loopback only and give the server its secrets key, then start icy
+# serve. The key is 32 bytes in base64.
 env ICY_WEBHOOK_ALLOWED_NETWORKS=127.0.0.1
+env ICY_SECRETS_KEY=dGhpcyBpcyBhIHRlc3Qga2V5IG9mIDMyIGJ5dGVzISE=
 exec icy serve &
 ensureserverrunning SSH_PORT
 
-# the secrets key is made on first start
-exists $DATA_PATH/secrets.key
+# the key comes from the environment and is never written to disk
+! exists $DATA_PATH/secrets.key
 
 icy repo create repo-bk
 stderr 'Created repository repo-bk.*'

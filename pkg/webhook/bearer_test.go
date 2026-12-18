@@ -3,26 +3,34 @@ package webhook
 import (
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/skunkwerks/icy/pkg/config"
 	"github.com/skunkwerks/icy/pkg/secrets"
 	"github.com/skunkwerks/icy/pkg/ssrf"
 )
 
-// setBearer seals token with the secrets key in the data directory, making
-// the key if needed, and stores it on the webhook. An empty token clears it.
+// setBearer seals token with the secrets key of the test config, making a
+// key if there is none, and stores it on the webhook. An empty token clears
+// it. A worker made afterwards has the key.
 func (e *queueEnv) setBearer(hook int64, token string) {
 	e.t.Helper()
 	sealed := ""
 	if token != "" {
-		key, _, err := secrets.LoadOrCreateKey(secrets.KeyPath(e.cfg.DataPath))
+		if e.cfg.SecretsKey == "" {
+			key, err := secrets.NewKey()
+			if err != nil {
+				e.t.Fatal(err)
+			}
+			e.cfg.SecretsKey = secrets.EncodeKey(key)
+		}
+		keys, err := e.cfg.Secrets()
 		if err != nil {
 			e.t.Fatal(err)
 		}
-		if sealed, err = secrets.Encrypt(key, []byte(token)); err != nil {
+		if sealed, err = keys.Seal([]byte(token)); err != nil {
 			e.t.Fatal(err)
 		}
 	}
@@ -249,17 +257,16 @@ func TestBearerChangeTakesEffectOnNextAttempt(t *testing.T) {
 }
 
 func TestBearerNeverSentWithoutKey(t *testing.T) {
-	for name, breakKey := range map[string]func(path string) error{
-		"missing": os.Remove,
-		"wrong": func(path string) error {
-			if err := os.Remove(path); err != nil {
-				return err
-			}
+	for name, breakKey := range map[string]func(cfg *config.Config){
+		// The server was started without the key.
+		"missing": func(cfg *config.Config) { cfg.SecretsKey = "" },
+		// The server was started with another key.
+		"wrong": func(cfg *config.Config) {
 			key, err := secrets.NewKey()
 			if err != nil {
-				return err
+				t.Fatal(err)
 			}
-			return secrets.WriteKey(path, key)
+			cfg.SecretsKey = secrets.EncodeKey(key)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -267,9 +274,7 @@ func TestBearerNeverSentWithoutKey(t *testing.T) {
 			rcv := newReceiver(t)
 			hook := e.addWebhook(rcv.URL, "", EventPush)
 			e.setBearer(hook, "tok")
-			if err := breakKey(secrets.KeyPath(e.cfg.DataPath)); err != nil {
-				t.Fatal(err)
-			}
+			breakKey(e.cfg)
 
 			e.push()
 			e.worker().ProcessDue(e.ctx)
@@ -284,6 +289,28 @@ func TestBearerNeverSentWithoutKey(t *testing.T) {
 				t.Error("delivery not kept for a retry once the key is back")
 			}
 		})
+	}
+}
+
+// TestBearerOpensWithOldKey checks that a token sealed with the key that
+// was current before is still sent, while the key is being changed.
+func TestBearerOpensWithOldKey(t *testing.T) {
+	e := newQueueEnv(t)
+	rcv := newReceiver(t)
+	hook := e.addWebhook(rcv.URL, "", EventPush)
+	e.setBearer(hook, "tok")
+
+	// The server is restarted with a new key, and the old one beside it.
+	next, err := secrets.NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.cfg.SecretsKeyOld, e.cfg.SecretsKey = e.cfg.SecretsKey, secrets.EncodeKey(next)
+
+	e.push()
+	e.worker().ProcessDue(e.ctx)
+	if rcv.count() != 1 || rcv.requests[0].Header.Get("Authorization") != "Bearer tok" {
+		t.Fatalf("receiver got %d requests, want 1 with the token", rcv.count())
 	}
 }
 

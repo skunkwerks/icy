@@ -3,6 +3,7 @@ package backend
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/google/uuid"
 	"github.com/skunkwerks/icy/pkg/db"
@@ -98,31 +99,7 @@ func (b *Backend) CreateWebhook(ctx context.Context, repo proto.Repository, url 
 		return err
 	}
 
-	if sealed != "" {
-		return b.resealIfKeyChanged(ctx, repo.ID(), lastID, *opts.BearerToken, sealed)
-	}
 	return nil
-}
-
-// resealIfKeyChanged seals a token that was just stored again, if the
-// secrets key on disk can no longer open it. That happens when the key is
-// rotated after the token was sealed and before it was stored. A rotation
-// catches the tokens stored before it replaces the key file, and this
-// catches the ones stored after, see RotateSecretsKey.
-func (b *Backend) resealIfKeyChanged(ctx context.Context, repoID, id int64, token, sealed string) error {
-	key, err := secrets.LoadKey(b.secretsKeyPath())
-	if err != nil {
-		b.logger.Error("cannot read the secrets key", "err", err)
-		return errors.New("the bearer token is stored, but the server's secrets key is not readable")
-	}
-	if _, err := secrets.Decrypt(key, sealed); err == nil {
-		return nil
-	}
-	resealed, err := secrets.Encrypt(key, []byte(token))
-	if err != nil {
-		return err //nolint:wrapcheck
-	}
-	return db.WrapError(store.FromContext(ctx).UpdateWebhookBearerToken(ctx, db.FromContext(ctx), repoID, id, resealed))
 }
 
 // sealBearerToken checks that token may be sent to url and encrypts it
@@ -134,12 +111,15 @@ func (b *Backend) sealBearerToken(url, token string) (string, error) {
 	if err := webhook.ValidateBearerURL(url, b.webhookAllowlist()); err != nil {
 		return "", err //nolint:wrapcheck
 	}
-	key, err := secrets.LoadKey(b.secretsKeyPath())
+	keys, err := b.cfg.Secrets()
 	if err != nil {
-		b.logger.Error("cannot read the secrets key", "err", err)
-		return "", errors.New("cannot store the bearer token: the server's secrets key is not readable")
+		return "", err //nolint:wrapcheck
 	}
-	return secrets.Encrypt(key, []byte(token)) //nolint:wrapcheck
+	sealed, err := keys.Seal([]byte(token))
+	if errors.Is(err, secrets.ErrNoKey) {
+		return "", fmt.Errorf("cannot store the bearer token: the server has no secrets key, start it with %s set", secrets.EnvKey)
+	}
+	return sealed, err //nolint:wrapcheck
 }
 
 // Webhook returns a webhook for a repository.
@@ -329,9 +309,6 @@ func (b *Backend) UpdateWebhook(ctx context.Context, repo proto.Repository, id i
 		return err
 	}
 
-	if opts.BearerToken != nil && *opts.BearerToken != "" {
-		return b.resealIfKeyChanged(ctx, repo.ID(), id, *opts.BearerToken, sealed)
-	}
 	return nil
 }
 

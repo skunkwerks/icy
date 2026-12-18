@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/matryer/is"
@@ -448,5 +449,90 @@ func TestReleasesConfigFileRoundTrip(t *testing.T) {
 	}
 	if got.Releases != cfg.Releases {
 		t.Errorf("round trip lost releases config: %+v", got.Releases)
+	}
+}
+
+// testSecretsKey is 32 zero bytes in base64.
+const testSecretsKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+
+// TestSecretsKeyFromEnvOnly checks that the key that seals bearer tokens
+// comes from the environment and goes nowhere else: not to the config file,
+// and not into the environment that hooks get.
+func TestSecretsKeyFromEnvOnly(t *testing.T) {
+	dp := t.TempDir()
+	t.Setenv("ICY_DATA_PATH", dp)
+	t.Setenv("ICY_SECRETS_KEY", testSecretsKey)
+	t.Setenv("ICY_SECRETS_KEY_OLD", " "+testSecretsKey+"\n")
+	cfg := DefaultConfig()
+	if err := cfg.ParseEnv(); err != nil {
+		t.Fatal(err)
+	}
+	keys, err := cfg.Secrets()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !keys.HasCurrent() || len(keys.Old) != 32 {
+		t.Errorf("keys = current %d bytes, old %d bytes", len(keys.Current), len(keys.Old))
+	}
+
+	for _, kv := range cfg.Environ() {
+		if strings.Contains(kv, "SECRETS_KEY") || strings.Contains(kv, testSecretsKey) {
+			t.Errorf("Environ() has the secrets key: %s", strings.SplitN(kv, "=", 2)[0])
+		}
+	}
+
+	path := filepath.Join(dp, "config.yaml")
+	if err := writeConfig(cfg, path); err != nil {
+		t.Fatal(err)
+	}
+	written, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(written), testSecretsKey) || strings.Contains(strings.ToLower(string(written)), "secrets_key") {
+		t.Error("the config file has the secrets key")
+	}
+
+	// A key in the config file is not read. The file is on disk.
+	if err := os.WriteFile(path, []byte("name: x\nsecrets_key: "+testSecretsKey+"\nsecretskey: "+testSecretsKey+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fromFile := DefaultConfig()
+	fromFile.DataPath = dp
+	if err := parseFile(fromFile, path); err == nil {
+		if keys, _ := fromFile.Secrets(); keys.HasCurrent() {
+			t.Error("the secrets key was read from the config file")
+		}
+	}
+}
+
+// TestSecretsKeyUnsetOrBad checks that no key is fine, and that a malformed
+// one stops the config from loading without repeating its value.
+func TestSecretsKeyUnsetOrBad(t *testing.T) {
+	t.Setenv("ICY_DATA_PATH", t.TempDir())
+	cfg := DefaultConfig()
+	if err := cfg.ParseEnv(); err != nil {
+		t.Fatal(err)
+	}
+	keys, err := cfg.Secrets()
+	if err != nil || keys.HasCurrent() {
+		t.Errorf("no key set: Secrets() = current %v, %v", keys.HasCurrent(), err)
+	}
+
+	for _, name := range []string{"ICY_SECRETS_KEY", "ICY_SECRETS_KEY_OLD"} {
+		t.Run(name, func(t *testing.T) {
+			const bad = "c2hvcnQta2V5LXZhbHVl"
+			t.Setenv(name, bad)
+			err := DefaultConfig().ParseEnv()
+			if err == nil {
+				t.Fatal("a malformed key was accepted")
+			}
+			if !strings.Contains(err.Error(), name) {
+				t.Errorf("error does not say which variable: %v", err)
+			}
+			if strings.Contains(err.Error(), bad) {
+				t.Errorf("error repeats the key: %v", err)
+			}
+		})
 	}
 }

@@ -4,23 +4,23 @@ import (
 	"context"
 	"errors"
 	"os"
-	"slices"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/matryer/is"
 	"github.com/skunkwerks/icy/pkg/config"
 	"github.com/skunkwerks/icy/pkg/db"
-	"github.com/skunkwerks/icy/pkg/db/models"
 	"github.com/skunkwerks/icy/pkg/proto"
 	"github.com/skunkwerks/icy/pkg/secrets"
 	"github.com/skunkwerks/icy/pkg/store"
 	"github.com/skunkwerks/icy/pkg/webhook"
 )
 
-// TestSecretsKeyLifecycle covers making the key on first start, rotating it,
-// and not replacing a lost key that tokens depend on.
-func TestSecretsKeyLifecycle(t *testing.T) {
-	is := is.New(t)
+// newSecretsTest returns a backend with one repository, and a context whose
+// caller is the server admin, who may set bearer tokens.
+func newSecretsTest(t *testing.T) (context.Context, *Backend, *config.Config, proto.Repository) {
+	t.Helper()
 	be, cfg := newTestBackend(t)
 	ctx := context.Background()
 	ctx = config.WithContext(ctx, cfg)
@@ -31,225 +31,157 @@ func TestSecretsKeyLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx = proto.WithUserContext(ctx, admin)
-	path := secrets.KeyPath(cfg.DataPath)
-
-	// Without a key, a token cannot be stored.
 	repo, err := be.CreateRepository(ctx, "repo", nil, proto.RepositoryOptions{})
-	is.NoErr(err)
-	token := "tok"
-	opts := WebhookOptions{BearerToken: &token}
-	err = be.CreateWebhook(ctx, repo, "https://1.1.1.1/hook", webhook.ContentTypeJSON, "", []webhook.Event{webhook.EventPush}, true, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ctx, be, cfg, repo
+}
+
+func newTestKey(t *testing.T) []byte {
+	t.Helper()
+	key, err := secrets.NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
+// setKeys gives the server its keys the way the environment does. A nil key
+// is one that is not set.
+func setKeys(cfg *config.Config, current, old []byte) {
+	cfg.SecretsKey, cfg.SecretsKeyOld = "", ""
+	if current != nil {
+		cfg.SecretsKey = secrets.EncodeKey(current)
+	}
+	if old != nil {
+		cfg.SecretsKeyOld = secrets.EncodeKey(old)
+	}
+}
+
+func createTokenHook(ctx context.Context, be *Backend, repo proto.Repository, url, token string) error {
+	return be.CreateWebhook(ctx, repo, url, webhook.ContentTypeJSON, "", []webhook.Event{webhook.EventPush}, true, WebhookOptions{BearerToken: &token})
+}
+
+// sealedTokens returns the stored bearer tokens by webhook URL.
+func sealedTokens(t *testing.T, ctx context.Context, be *Backend) map[string]string {
+	t.Helper()
+	hooks, err := be.store.ListWebhooksWithBearerToken(ctx, be.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]string{}
+	for _, h := range hooks {
+		out[h.URL] = h.BearerToken
+	}
+	return out
+}
+
+// TestSecretsKeyFromEnvironment checks that the key comes from the server
+// config, which reads it from the environment, and that Icy never makes a
+// key file or reads one.
+func TestSecretsKeyFromEnvironment(t *testing.T) {
+	is := is.New(t)
+	ctx, be, cfg, repo := newSecretsTest(t)
+
+	// A key file from an older version is ignored, whatever is in it.
+	stale := filepath.Join(cfg.DataPath, "secrets.key")
+	is.NoErr(os.WriteFile(stale, []byte("not a key"), 0o600))
+
+	// With no key, the server starts and a token cannot be stored.
+	is.NoErr(be.CheckSecretsKey(ctx))
+	err := createTokenHook(ctx, be, repo, "https://1.1.1.1/a", "tok-a")
 	is.True(err != nil)
+	is.True(strings.Contains(err.Error(), secrets.EnvKey))
+	is.Equal(len(sealedTokens(t, ctx, be)), 0)
 
-	// First start makes the key.
-	is.NoErr(be.EnsureSecretsKey(ctx))
-	key, err := secrets.LoadKey(path)
+	// With a key, it is stored sealed with that key.
+	key := newTestKey(t)
+	setKeys(cfg, key, nil)
+	is.NoErr(createTokenHook(ctx, be, repo, "https://1.1.1.1/a", "tok-a"))
+	plain, err := secrets.Decrypt(key, sealedTokens(t, ctx, be)["https://1.1.1.1/a"])
 	is.NoErr(err)
-	is.NoErr(be.CreateWebhook(ctx, repo, "https://1.1.1.1/hook", webhook.ContentTypeJSON, "", []webhook.Event{webhook.EventPush}, true, opts))
-	is.NoErr(be.EnsureSecretsKey(ctx))
+	is.Equal(string(plain), "tok-a")
+	is.NoErr(be.CheckSecretsKey(ctx))
 
-	// Rotation seals the token with a new key.
+	// The key is lost while a token needs it. The server still starts.
+	setKeys(cfg, nil, nil)
+	is.NoErr(be.CheckSecretsKey(ctx))
+
+	// Nothing was written to the data directory, and the old file is as
+	// it was.
+	left, err := os.ReadFile(stale)
+	is.NoErr(err)
+	is.Equal(string(left), "not a key")
+	matches, err := filepath.Glob(filepath.Join(cfg.DataPath, "secrets.key?*"))
+	is.NoErr(err)
+	is.Equal(len(matches), 0)
+}
+
+// TestSecretsKeyRotation checks a change of key: the server runs with the
+// new key and the old one, and rotation seals the old tokens again.
+func TestSecretsKeyRotation(t *testing.T) {
+	is := is.New(t)
+	ctx, be, cfg, repo := newSecretsTest(t)
+	oldKey, newKey := newTestKey(t), newTestKey(t)
+
+	setKeys(cfg, oldKey, nil)
+	is.NoErr(createTokenHook(ctx, be, repo, "https://1.1.1.1/a", "tok-a"))
+
+	// Nothing to do while there is one key.
 	n, err := be.RotateSecretsKey(ctx)
+	is.NoErr(err)
+	is.Equal(n, 0)
+
+	// The server is restarted with the new key, and the old one beside it.
+	// A token set now is sealed with the new key.
+	setKeys(cfg, newKey, oldKey)
+	is.NoErr(be.CheckSecretsKey(ctx))
+	is.NoErr(createTokenHook(ctx, be, repo, "https://1.1.1.1/b", "tok-b"))
+	_, err = secrets.Decrypt(newKey, sealedTokens(t, ctx, be)["https://1.1.1.1/b"])
+	is.NoErr(err)
+	_, err = secrets.Decrypt(newKey, sealedTokens(t, ctx, be)["https://1.1.1.1/a"])
+	is.True(errors.Is(err, secrets.ErrDecrypt))
+
+	// Rotation seals the one old token again, and only that one.
+	n, err = be.RotateSecretsKey(ctx)
 	is.NoErr(err)
 	is.Equal(n, 1)
-	newKey, err := secrets.LoadKey(path)
+	for url, want := range map[string]string{"https://1.1.1.1/a": "tok-a", "https://1.1.1.1/b": "tok-b"} {
+		plain, err := secrets.Decrypt(newKey, sealedTokens(t, ctx, be)[url])
+		is.NoErr(err)
+		is.Equal(string(plain), want)
+	}
+	n, err = be.RotateSecretsKey(ctx)
 	is.NoErr(err)
-	is.True(string(newKey) != string(key))
-	hooks, err := be.store.ListWebhooksWithBearerToken(ctx, be.db)
+	is.Equal(n, 0)
+
+	// The old key can now be dropped.
+	setKeys(cfg, newKey, nil)
+	n, err = be.RotateSecretsKey(ctx)
 	is.NoErr(err)
-	is.Equal(len(hooks), 1)
-	_, err = secrets.Decrypt(key, hooks[0].BearerToken)
+	is.Equal(n, 0)
+}
+
+// TestSecretsKeyRotationRefusals checks that rotation needs a current key,
+// and changes nothing when a token opens with neither key.
+func TestSecretsKeyRotationRefusals(t *testing.T) {
+	is := is.New(t)
+	ctx, be, cfg, repo := newSecretsTest(t)
+	oldKey, newKey, lostKey := newTestKey(t), newTestKey(t), newTestKey(t)
+
+	_, err := be.RotateSecretsKey(ctx)
+	is.True(errors.Is(err, secrets.ErrNoKey))
+
+	setKeys(cfg, oldKey, nil)
+	is.NoErr(createTokenHook(ctx, be, repo, "https://1.1.1.1/a", "tok-a"))
+	setKeys(cfg, lostKey, nil)
+	is.NoErr(createTokenHook(ctx, be, repo, "https://1.1.1.1/lost", "tok-lost"))
+	before := sealedTokens(t, ctx, be)
+
+	// The token of "lost" opens with neither the new key nor the old one.
+	setKeys(cfg, newKey, oldKey)
+	_, err = be.RotateSecretsKey(ctx)
 	is.True(errors.Is(err, secrets.ErrDecrypt))
-	plain, err := secrets.Decrypt(newKey, hooks[0].BearerToken)
-	is.NoErr(err)
-	is.Equal(string(plain), token)
-	_, err = os.Stat(path + ".new")
-	is.True(errors.Is(err, os.ErrNotExist))
-
-	// A lost key is not silently replaced while tokens need it. The server
-	// still starts, since only those webhooks are affected.
-	is.NoErr(os.Remove(path))
-	is.NoErr(be.EnsureSecretsKey(ctx))
-	_, err = os.Stat(path)
-	is.True(errors.Is(err, os.ErrNotExist))
-
-	// Once the tokens are cleared, the next start makes a new key.
-	none := ""
-	is.NoErr(be.UpdateWebhook(ctx, repo, hooks[0].ID, "https://1.1.1.1/hook", webhook.ContentTypeJSON, "",
-		[]webhook.Event{webhook.EventPush}, true, WebhookOptions{BearerToken: &none}))
-	is.NoErr(be.EnsureSecretsKey(ctx))
-	_, err = secrets.LoadKey(path)
-	is.NoErr(err)
-}
-
-// TestSecretsKeyDamaged checks that a key file of the wrong size does not
-// stop the server. The file is left alone, and no token can be stored until
-// it is put right.
-func TestSecretsKeyDamaged(t *testing.T) {
-	is := is.New(t)
-	be, cfg := newTestBackend(t)
-	ctx := context.Background()
-	ctx = config.WithContext(ctx, cfg)
-	ctx = db.WithContext(ctx, be.db)
-	ctx = store.WithContext(ctx, be.store)
-	admin, err := be.User(ctx, "admin")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx = proto.WithUserContext(ctx, admin)
-	path := secrets.KeyPath(cfg.DataPath)
-	is.NoErr(os.WriteFile(path, []byte("short"), 0o600))
-
-	is.NoErr(be.EnsureSecretsKey(ctx))
-	got, err := os.ReadFile(path)
-	is.NoErr(err)
-	is.Equal(string(got), "short")
-
-	repo, err := be.CreateRepository(ctx, "repo", nil, proto.RepositoryOptions{})
-	is.NoErr(err)
-	token := "tok"
-	err = be.CreateWebhook(ctx, repo, "https://1.1.1.1/hook", webhook.ContentTypeJSON, "",
-		[]webhook.Event{webhook.EventPush}, true, WebhookOptions{BearerToken: &token})
-	is.True(err != nil)
-}
-
-// hideOnce is a store that leaves one webhook out of the first listing of
-// webhooks with tokens. It stands in for a token that a running server
-// stores during a rotation: sealed with the old key, and not there yet when
-// the rotation lists the tokens.
-type hideOnce struct {
-	store.Store
-	hide  int64
-	calls int
-}
-
-func (h *hideOnce) ListWebhooksWithBearerToken(ctx context.Context, d db.Handler) ([]models.Webhook, error) {
-	hooks, err := h.Store.ListWebhooksWithBearerToken(ctx, d)
-	h.calls++
-	if h.calls > 1 {
-		return hooks, err
-	}
-	var rest []models.Webhook
-	for _, hook := range hooks {
-		if hook.ID != h.hide {
-			rest = append(rest, hook)
-		}
-	}
-	return rest, err
-}
-
-// swapKeyOnStore is a store that replaces the secrets key file the first
-// time a bearer token is written. It stands in for a rotation that ends
-// after the server sealed a token and before it stored it.
-type swapKeyOnStore struct {
-	store.Store
-	t    *testing.T
-	path string
-	done bool
-}
-
-func (s *swapKeyOnStore) UpdateWebhookBearerToken(ctx context.Context, d db.Handler, repoID, id int64, sealed string) error {
-	if !s.done {
-		s.done = true
-		key, err := secrets.NewKey()
-		if err != nil {
-			s.t.Fatal(err)
-		}
-		if err := os.Remove(s.path); err != nil {
-			s.t.Fatal(err)
-		}
-		if err := secrets.WriteKey(s.path, key); err != nil {
-			s.t.Fatal(err)
-		}
-	}
-	return s.Store.UpdateWebhookBearerToken(ctx, d, repoID, id, sealed)
-}
-
-// openTokens opens the stored token of each webhook URL with the key on
-// disk. A token that the key cannot open is left out.
-func openTokens(t *testing.T, ctx context.Context, be *Backend, path string, urls ...string) map[string]string {
-	t.Helper()
-	key, err := secrets.LoadKey(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	hooks, err := be.store.ListWebhooksWithBearerToken(ctx, be.db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tokens := map[string]string{}
-	for _, h := range hooks {
-		if !slices.Contains(urls, h.URL) {
-			continue
-		}
-		if plain, err := secrets.Decrypt(key, h.BearerToken); err == nil {
-			tokens[h.URL] = string(plain)
-		}
-	}
-	return tokens
-}
-
-// TestSecretsKeyRotationWhileServing checks that no token is left sealed
-// with the old key when a server stores one while the key is rotated.
-func TestSecretsKeyRotationWhileServing(t *testing.T) {
-	is := is.New(t)
-	be, cfg := newTestBackend(t)
-	ctx := context.Background()
-	ctx = config.WithContext(ctx, cfg)
-	ctx = db.WithContext(ctx, be.db)
-	ctx = store.WithContext(ctx, be.store)
-	admin, err := be.User(ctx, "admin")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx = proto.WithUserContext(ctx, admin)
-	path := secrets.KeyPath(cfg.DataPath)
-	is.NoErr(be.EnsureSecretsKey(ctx))
-	repo, err := be.CreateRepository(ctx, "repo", nil, proto.RepositoryOptions{})
-	is.NoErr(err)
-	create := func(ctx context.Context, url, token string) {
-		t.Helper()
-		is.NoErr(be.CreateWebhook(ctx, repo, url, webhook.ContentTypeJSON, "",
-			[]webhook.Event{webhook.EventPush}, true, WebhookOptions{BearerToken: &token}))
-	}
-	create(ctx, "https://1.1.1.1/a", "tok-a")
-	create(ctx, "https://1.1.1.1/b", "tok-b")
-
-	// The token of b is stored after the rotation has listed the tokens.
-	hooks, err := be.store.ListWebhooksWithBearerToken(ctx, be.db)
-	is.NoErr(err)
-	is.Equal(len(hooks), 2)
-	plain := be.store
-	be.store = &hideOnce{Store: plain, hide: hooks[1].ID}
-	n, err := be.RotateSecretsKey(ctx)
-	be.store = plain
-	is.NoErr(err)
-	is.Equal(n, 2)
-	is.Equal(openTokens(t, ctx, be, path, "https://1.1.1.1/a", "https://1.1.1.1/b"), map[string]string{
-		"https://1.1.1.1/a": "tok-a",
-		"https://1.1.1.1/b": "tok-b",
-	})
-
-	// The key is replaced after the server sealed the token of c and
-	// before it stored it.
-	swap := &swapKeyOnStore{Store: plain, t: t, path: path}
-	create(store.WithContext(ctx, swap), "https://1.1.1.1/c", "tok-c")
-	is.True(swap.done)
-	is.Equal(openTokens(t, ctx, be, path, "https://1.1.1.1/c"), map[string]string{"https://1.1.1.1/c": "tok-c"})
-
-	// The same when a token is set on a webhook that exists.
-	hooks, err = be.store.ListWebhooksWithBearerToken(ctx, be.db)
-	is.NoErr(err)
-	var c models.Webhook
-	for _, h := range hooks {
-		if h.URL == "https://1.1.1.1/c" {
-			c = h
-		}
-	}
-	swap = &swapKeyOnStore{Store: plain, t: t, path: path}
-	token := "tok-c2"
-	is.NoErr(be.UpdateWebhook(store.WithContext(ctx, swap), repo, c.ID, c.URL, webhook.ContentTypeJSON, "",
-		[]webhook.Event{webhook.EventPush}, true, WebhookOptions{BearerToken: &token}))
-	is.True(swap.done)
-	is.Equal(openTokens(t, ctx, be, path, "https://1.1.1.1/c"), map[string]string{"https://1.1.1.1/c": "tok-c2"})
+	is.Equal(sealedTokens(t, ctx, be), before)
 }

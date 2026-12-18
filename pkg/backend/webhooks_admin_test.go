@@ -9,6 +9,7 @@ import (
 	"github.com/skunkwerks/icy/pkg/config"
 	"github.com/skunkwerks/icy/pkg/db"
 	"github.com/skunkwerks/icy/pkg/proto"
+	"github.com/skunkwerks/icy/pkg/secrets"
 	"github.com/skunkwerks/icy/pkg/store"
 	"github.com/skunkwerks/icy/pkg/webhook"
 )
@@ -24,7 +25,7 @@ func TestWebhookTokenNeedsServerAdmin(t *testing.T) {
 	base = config.WithContext(base, cfg)
 	base = db.WithContext(base, be.db)
 	base = store.WithContext(base, be.store)
-	is.NoErr(be.EnsureSecretsKey(base))
+	cfg.SecretsKey = secrets.EncodeKey(make([]byte, secrets.KeySize))
 
 	admin, err := be.User(base, "admin")
 	is.NoErr(err)

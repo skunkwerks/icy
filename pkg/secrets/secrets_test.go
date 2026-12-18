@@ -4,9 +4,6 @@ import (
 	"bytes"
 	"encoding/base64"
 	"errors"
-	"os"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 )
@@ -85,55 +82,112 @@ func TestDecryptTampered(t *testing.T) {
 	}
 }
 
-func TestLoadKeyMissing(t *testing.T) {
-	path := filepath.Join(t.TempDir(), KeyFile)
-	if _, err := LoadKey(path); !errors.Is(err, ErrNoKey) {
-		t.Errorf("LoadKey on a missing file = %v, want ErrNoKey", err)
-	}
-}
-
-func TestLoadKeyWrongSize(t *testing.T) {
-	path := filepath.Join(t.TempDir(), KeyFile)
-	if err := os.WriteFile(path, []byte("short"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := LoadKey(path); !errors.Is(err, ErrBadKey) {
-		t.Errorf("LoadKey on a short file = %v, want ErrBadKey", err)
-	}
-	if _, _, err := LoadOrCreateKey(path); !errors.Is(err, ErrBadKey) {
-		t.Errorf("LoadOrCreateKey on a short file = %v, want ErrBadKey", err)
-	}
-}
-
-func TestLoadOrCreateKey(t *testing.T) {
-	path := KeyPath(t.TempDir())
-	key, created, err := LoadOrCreateKey(path)
+// TestParseKey checks the text form of a key: 32 bytes in base64, with or
+// without padding, and with the white space that a shell or a file adds.
+func TestParseKey(t *testing.T) {
+	key, err := NewKey()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !created || len(key) != KeySize {
-		t.Fatalf("LoadOrCreateKey = %d bytes, created %v", len(key), created)
-	}
-
-	fi, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if runtime.GOOS != "windows" {
-		if mode := fi.Mode().Perm(); mode != 0o600 {
-			t.Errorf("key file mode = %o, want 600", mode)
+	text := EncodeKey(key)
+	for _, in := range []string{text, text + "\n", "  " + text + " ", strings.TrimRight(text, "=")} {
+		got, err := ParseKey(in)
+		if err != nil || !bytes.Equal(got, key) {
+			t.Errorf("ParseKey(%q) = %x, %v, want the key", in, got, err)
 		}
 	}
 
-	again, created, err := LoadOrCreateKey(path)
+	short := base64.StdEncoding.EncodeToString([]byte("short"))
+	long := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, KeySize+1))
+	for _, in := range []string{"", " ", "not base64 !!", short, long} {
+		if _, err := ParseKey(in); !errors.Is(err, ErrBadKey) {
+			t.Errorf("ParseKey(%q) = %v, want ErrBadKey", in, err)
+		}
+	}
+	// The error never repeats the value, which may be most of a real key.
+	if _, err := ParseKey(text[:40]); err == nil || strings.Contains(err.Error(), text[:40]) {
+		t.Errorf("ParseKey error repeats the key: %v", err)
+	}
+}
+
+// TestKeys checks the pair of keys a server has: the current one seals and
+// opens, and the old one only opens.
+func TestKeys(t *testing.T) {
+	current, _ := NewKey()
+	old, _ := NewKey()
+	other, _ := NewKey()
+
+	// No keys at all.
+	none, err := ParseKeys("", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if created || !bytes.Equal(again, key) {
-		t.Error("LoadOrCreateKey replaced an existing key")
+	if none.HasCurrent() {
+		t.Error("empty keys report a current key")
+	}
+	if _, err := none.Seal([]byte("tok")); !errors.Is(err, ErrNoKey) {
+		t.Errorf("Seal with no key = %v, want ErrNoKey", err)
+	}
+	if _, err := none.Open("v1:AAAA"); !errors.Is(err, ErrNoKey) {
+		t.Errorf("Open with no key = %v, want ErrNoKey", err)
 	}
 
-	if err := WriteKey(path, key); err == nil {
-		t.Error("WriteKey overwrote an existing key file")
+	keys, err := ParseKeys(EncodeKey(current), EncodeKey(old))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := keys.Seal([]byte("tok"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// It is sealed with the current key, not the old one.
+	if plain, err := Decrypt(current, sealed); err != nil || string(plain) != "tok" {
+		t.Errorf("sealed value does not open with the current key: %v", err)
+	}
+	if _, err := Decrypt(old, sealed); !errors.Is(err, ErrDecrypt) {
+		t.Errorf("sealed value opens with the old key: %v", err)
+	}
+
+	// A value sealed with the old key still opens, and is known as old.
+	fromOld, err := Encrypt(old, []byte("older"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, usedOld, err := keys.OpenWith(fromOld)
+	if err != nil || string(plain) != "older" || !usedOld {
+		t.Errorf("OpenWith(old value) = %q, %v, %v", plain, usedOld, err)
+	}
+	plain, usedOld, err = keys.OpenWith(sealed)
+	if err != nil || string(plain) != "tok" || usedOld {
+		t.Errorf("OpenWith(current value) = %q, %v, %v", plain, usedOld, err)
+	}
+
+	// A value sealed with a third key opens with neither.
+	foreign, err := Encrypt(other, []byte("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := keys.Open(foreign); !errors.Is(err, ErrDecrypt) {
+		t.Errorf("Open(foreign value) = %v, want ErrDecrypt", err)
+	}
+
+	// An old key alone opens but does not seal.
+	onlyOld, err := ParseKeys("", EncodeKey(old))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := onlyOld.Seal([]byte("tok")); !errors.Is(err, ErrNoKey) {
+		t.Errorf("Seal with only an old key = %v, want ErrNoKey", err)
+	}
+	if plain, err := onlyOld.Open(fromOld); err != nil || string(plain) != "older" {
+		t.Errorf("Open with only an old key = %q, %v", plain, err)
+	}
+
+	// A bad key in either place is an error that says which.
+	if _, err := ParseKeys("nope", ""); !errors.Is(err, ErrBadKey) || !strings.Contains(err.Error(), EnvKey) {
+		t.Errorf("ParseKeys(bad current) = %v", err)
+	}
+	if _, err := ParseKeys("", "nope"); !errors.Is(err, ErrBadKey) || !strings.Contains(err.Error(), EnvOldKey) {
+		t.Errorf("ParseKeys(bad old) = %v", err)
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/skunkwerks/icy/pkg/config"
 	"github.com/skunkwerks/icy/pkg/db"
 	"github.com/skunkwerks/icy/pkg/db/migrate"
+	"github.com/skunkwerks/icy/pkg/secrets"
 	"github.com/spf13/cobra"
 )
 
@@ -70,9 +71,12 @@ var (
 				return fmt.Errorf("migration error: %w", err)
 			}
 
-			// The key that seals webhook bearer tokens. It is made on
-			// first start and never stored in the database.
-			if err := backend.FromContext(ctx).EnsureSecretsKey(ctx); err != nil {
+			// The key that seals webhook bearer tokens came from the
+			// environment and is in the config by now. Take it out of
+			// the environment, so that the git processes and the hooks
+			// that the server starts do not inherit it.
+			dropSecretsFromEnv()
+			if err := backend.FromContext(ctx).CheckSecretsKey(ctx); err != nil {
 				return fmt.Errorf("secrets key: %w", err)
 			}
 
@@ -224,3 +228,10 @@ echo "New SHA1: $newrev"
 
 exit 0
 `
+
+// dropSecretsFromEnv removes the secrets keys from the environment of this
+// process. The config has them by the time it is called.
+func dropSecretsFromEnv() {
+	os.Unsetenv(secrets.EnvKey)    //nolint:errcheck
+	os.Unsetenv(secrets.EnvOldKey) //nolint:errcheck
+}

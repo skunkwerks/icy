@@ -77,10 +77,9 @@ type Worker struct {
 	plainBearer *http.Client
 	logger      *log.Logger
 	policy      RetryPolicy
-	// keyPath is the secrets key file that opens bearer tokens. It is read
-	// on each attempt that needs it, so a restored or rotated key takes
-	// effect without a restart.
-	keyPath string
+	// keys open bearer tokens. They come from the environment of the
+	// server, so a new key needs a restart.
+	keys secrets.Keys
 
 	poll  time.Duration
 	lease time.Duration
@@ -98,10 +97,12 @@ func NewWorker(ctx context.Context) *Worker {
 	policy := RetryPolicy{MaxAttempts: 5, Backoff: 2 * time.Minute}
 	client := secureHTTPClient
 	var allowlist ssrf.AllowedNetworks
-	keyPath := ""
+	var keys secrets.Keys
 	if cfg != nil {
 		allowlist = cfg.Webhook.Allowlist()
-		keyPath = secrets.KeyPath(cfg.DataPath)
+		// A malformed key stops the config from loading, so an error
+		// here means that there are no keys.
+		keys, _ = cfg.Secrets()
 		if cfg.Webhook.MaxAttempts > 0 {
 			policy.MaxAttempts = cfg.Webhook.MaxAttempts
 		}
@@ -120,7 +121,7 @@ func NewWorker(ctx context.Context) *Worker {
 		plainBearer: ssrf.NewAllowlistOnlyClient(allowlist),
 		logger:      log.FromContext(ctx).WithPrefix("webhook"),
 		policy:      policy,
-		keyPath:     keyPath,
+		keys:        keys,
 		poll:        defaultPollInterval,
 		lease:       defaultLease,
 		now:         time.Now,
@@ -373,16 +374,9 @@ func redact(v string) string {
 // cannot be opened. Nothing is sent.
 var errBearerUnavailable = errors.New("bearer token cannot be decrypted, see the server log")
 
-// bearerToken opens a sealed bearer token with the secrets key.
+// bearerToken opens a sealed bearer token with the secrets keys.
 func (w *Worker) bearerToken(sealed string) (string, error) {
-	if w.keyPath == "" {
-		return "", secrets.ErrNoKey
-	}
-	key, err := secrets.LoadKey(w.keyPath)
-	if err != nil {
-		return "", err //nolint:wrapcheck
-	}
-	token, err := secrets.Decrypt(key, sealed)
+	token, err := w.keys.Open(sealed)
 	if err != nil {
 		return "", err //nolint:wrapcheck
 	}

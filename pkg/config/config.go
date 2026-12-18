@@ -11,6 +11,7 @@ import (
 
 	"github.com/caarlos0/env/v11"
 	"github.com/skunkwerks/icy/pkg/access"
+	"github.com/skunkwerks/icy/pkg/secrets"
 	"github.com/skunkwerks/icy/pkg/sshutils"
 	"github.com/skunkwerks/icy/pkg/ssrf"
 	"golang.org/x/crypto/ssh"
@@ -256,6 +257,14 @@ type Config struct {
 	// come from: StateSourceDB (the default) or StateSourceConfig. The
 	// users and repos keys are read by package statefile, not here.
 	StateSource string `env:"STATE_SOURCE" yaml:"state_source"`
+
+	// SecretsKey and SecretsKeyOld are the keys that seal webhook bearer
+	// tokens, as base64. They are read from the environment only, as
+	// ICY_SECRETS_KEY and ICY_SECRETS_KEY_OLD. Icy never writes them to the
+	// config file or anywhere else on disk, and does not hand them to
+	// hooks. Use Secrets to get the keys.
+	SecretsKey    string `env:"SECRETS_KEY" yaml:"-"`
+	SecretsKeyOld string `env:"SECRETS_KEY_OLD" yaml:"-"`
 
 	// InitialAdminKeys is a list of public keys that will be added to the list of admins.
 	InitialAdminKeys []string `env:"INITIAL_ADMIN_KEYS" envSeparator:"\n" yaml:"initial_admin_keys"`
@@ -554,6 +563,14 @@ func DefaultConfig() *Config {
 	}
 }
 
+// Secrets returns the keys that seal webhook bearer tokens. With no key in
+// the environment the result has none, which is not an error: tokens then
+// cannot be stored or sent. A malformed key is an error that says which
+// variable it is in, and never repeats the value.
+func (c *Config) Secrets() (secrets.Keys, error) {
+	return secrets.ParseKeys(c.SecretsKey, c.SecretsKeyOld) //nolint:wrapcheck
+}
+
 // Validate validates the configuration.
 // It updates the configuration with absolute paths.
 func (c *Config) Validate() error {
@@ -612,6 +629,11 @@ func (c *Config) Validate() error {
 
 	if c.Releases.MaxFileSize < 0 {
 		return fmt.Errorf("releases.max_file_size: must be 0 or more, got %d", c.Releases.MaxFileSize)
+	}
+
+	// A malformed key is reported now, not at the first webhook.
+	if _, err := c.Secrets(); err != nil {
+		return err
 	}
 
 	if c.HTTP.TLSKeyPath != "" && !filepath.IsAbs(c.HTTP.TLSKeyPath) {
