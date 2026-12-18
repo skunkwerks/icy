@@ -6,6 +6,7 @@
 
 # allow loopback only, then start icy serve
 env ICY_WEBHOOK_ALLOWED_NETWORKS=127.0.0.1
+env ICY_SECRETS_KEY=dGhpcyBpcyBhIHRlc3Qga2V5IG9mIDMyIGJ5dGVzISE=
 exec icy serve &
 ensureserverrunning SSH_PORT
 

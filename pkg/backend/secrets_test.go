@@ -60,7 +60,7 @@ func setKeys(cfg *config.Config, current, old []byte) {
 }
 
 func createTokenHook(ctx context.Context, be *Backend, repo proto.Repository, url, token string) error {
-	return be.CreateWebhook(ctx, repo, url, webhook.ContentTypeJSON, "", []webhook.Event{webhook.EventPush}, true, WebhookOptions{BearerToken: &token})
+	return be.CreateWebhook(ctx, repo, url, webhook.ContentTypeJSON, []webhook.Event{webhook.EventPush}, true, WebhookOptions{BearerToken: &token})
 }
 
 // sealedTokens returns the stored bearer tokens by webhook URL.

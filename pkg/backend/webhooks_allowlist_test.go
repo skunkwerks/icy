@@ -35,7 +35,7 @@ func TestWebhookAllowedNetworks(t *testing.T) {
 	is.NoErr(err)
 
 	create := func(url string) error {
-		return be.CreateWebhook(ctx, repo, url, webhook.ContentTypeJSON, "", []webhook.Event{webhook.EventPush}, true, WebhookOptions{})
+		return be.CreateWebhook(ctx, repo, url, webhook.ContentTypeJSON, []webhook.Event{webhook.EventPush}, true, WebhookOptions{})
 	}
 
 	for _, url := range []string{
@@ -67,7 +67,7 @@ func TestWebhookAllowedNetworks(t *testing.T) {
 
 	id := hooks[0].ID
 	update := func(url string) error {
-		return be.UpdateWebhook(ctx, repo, id, url, webhook.ContentTypeJSON, "", []webhook.Event{webhook.EventPush}, true, WebhookOptions{})
+		return be.UpdateWebhook(ctx, repo, id, url, webhook.ContentTypeJSON, []webhook.Event{webhook.EventPush}, true, WebhookOptions{})
 	}
 	is.NoErr(update("http://10.1.200.1/hook"))
 	if err := update("http://10.3.0.1/hook"); !errors.Is(err, ssrf.ErrPrivateIP) {
@@ -102,7 +102,7 @@ func TestWebhookUpdateKeepsUnreachableURL(t *testing.T) {
 	repo, err := be.CreateRepository(ctx, "repo", nil, proto.RepositoryOptions{})
 	is.NoErr(err)
 	const url = "http://10.1.2.3:8080/hook"
-	is.NoErr(be.CreateWebhook(ctx, repo, url, webhook.ContentTypeJSON, "", []webhook.Event{webhook.EventPush}, true, WebhookOptions{}))
+	is.NoErr(be.CreateWebhook(ctx, repo, url, webhook.ContentTypeJSON, []webhook.Event{webhook.EventPush}, true, WebhookOptions{}))
 	hooks, err := be.ListWebhooks(ctx, repo)
 	is.NoErr(err)
 	id := hooks[0].ID
@@ -113,12 +113,12 @@ func TestWebhookUpdateKeepsUnreachableURL(t *testing.T) {
 	is.NoErr(cfg.Validate())
 
 	// Switching it off with the same URL works.
-	is.NoErr(be.UpdateWebhook(ctx, repo, id, url, webhook.ContentTypeJSON, "", []webhook.Event{webhook.EventPush}, false, WebhookOptions{}))
+	is.NoErr(be.UpdateWebhook(ctx, repo, id, url, webhook.ContentTypeJSON, []webhook.Event{webhook.EventPush}, false, WebhookOptions{}))
 	got, err := be.Webhook(ctx, repo, id)
 	is.NoErr(err)
 	is.Equal(got.Active, false)
 
 	// Moving it to another refused address does not.
-	err = be.UpdateWebhook(ctx, repo, id, "http://10.1.2.4/hook", webhook.ContentTypeJSON, "", []webhook.Event{webhook.EventPush}, false, WebhookOptions{})
+	err = be.UpdateWebhook(ctx, repo, id, "http://10.1.2.4/hook", webhook.ContentTypeJSON, []webhook.Event{webhook.EventPush}, false, WebhookOptions{})
 	is.True(errors.Is(err, ssrf.ErrPrivateIP))
 }

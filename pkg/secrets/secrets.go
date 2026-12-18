@@ -1,5 +1,5 @@
-// Package secrets encrypts small values, such as webhook bearer tokens,
-// before they go into the database.
+// Package secrets encrypts small values, such as webhook bearer tokens and
+// signing secrets, before they go into the database.
 //
 // The key comes from the environment of the server, as ICY_SECRETS_KEY. It
 // is never written to disk by Icy and never stored in the database, so a
@@ -97,6 +97,13 @@ func ParseKeys(current, old string) (Keys, error) {
 		}
 	}
 	return keys, nil
+}
+
+// IsSealed reports whether value has the form that Seal and Encrypt give.
+// It does not say that any key opens it. It tells a sealed value from one
+// that was stored in clear before values were encrypted.
+func IsSealed(value string) bool {
+	return strings.HasPrefix(value, prefixV1)
 }
 
 // HasCurrent reports whether there is a key to seal new values with.

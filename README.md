@@ -298,7 +298,7 @@ name all in uppercase. Here are some examples:
 - `ICY_ANON_ACCESS`: Overrides the `anon-access` setting (see [Authentication](#authentication))
 - `ICY_ALLOW_KEYLESS`: Overrides the `allow-keyless` setting (see [Authentication](#authentication))
 - `ICY_DEFAULT_REPO`: Repository name to create on boot if missing
-- `ICY_SECRETS_KEY`: The key that encrypts webhook bearer tokens, 32 bytes in base64. It is read from the environment only (see [Bearer tokens](#bearer-tokens))
+- `ICY_SECRETS_KEY`: The key that encrypts webhook bearer tokens and signing secrets, 32 bytes in base64. It is read from the environment only (see [Bearer tokens](#bearer-tokens))
 - `ICY_SECRETS_KEY_OLD`: The key that `ICY_SECRETS_KEY` replaces, while the key is being changed
 - `ICY_RELEASES_ENABLED`: Turn release files on or off (see [Releases](#releases))
 - `ICY_RELEASES_MAX_FILE_SIZE`: Largest release file accepted, in bytes, 0 for no limit
@@ -1141,8 +1141,8 @@ This stops a retry from starting a second build.
 
 Any admin of the repository can give a webhook a secret, with
 `--secret-stdin` on `create` or `update`. It is 1 to 4096 bytes of text with
-no control characters. `update --no-secret` removes it. The secret is never
-sent. When the webhook has a secret, Icy signs the raw request body with
+no control characters. `update --no-secret` removes it. The secret is
+stored encrypted, and it is never sent. When the webhook has a secret, Icy signs the raw request body with
 HMAC-SHA256 and that secret. Compute the same HMAC over the bytes you
 received, before any JSON parsing, and compare it with the header. Reject
 the request if they differ.
@@ -1309,11 +1309,11 @@ URL you gave.
 webhook has a token. They never show the token. The delivery log shows
 `Authorization: Bearer [REDACTED]`.
 
-Icy encrypts tokens with AES-256-GCM before it stores them. The key comes
-from the environment of the server, in `ICY_SECRETS_KEY`. Icy never writes
-the key to disk and never stores it in the database, so a copy of the data
-directory alone does not reveal the tokens. The key cannot be set in
-`config.yaml`.
+Icy encrypts bearer tokens and signing secrets with AES-256-GCM before it
+stores them. The key comes from the environment of the server, in
+`ICY_SECRETS_KEY`. Icy never writes the key to disk and never stores it in
+the database, so a copy of the data directory alone does not reveal them.
+The key cannot be set in `config.yaml`.
 
 Make a key once. This prints 32 random bytes in base64:
 
@@ -1331,16 +1331,18 @@ ICY_SECRETS_KEY="<the key>" icy serve
 Icy takes the key out of its own environment once it has read it, so that
 the git processes and hooks that it starts do not get it.
 
-Without `ICY_SECRETS_KEY` Icy still starts. A token cannot be set then, and
-a webhook that has a token is not sent, since Icy never sends a webhook
-without its token. Those deliveries fail until Icy is started with the key.
-If the key is lost, clear each token with `--no-bearer`, start Icy with a
-new key, and set the tokens again. A key that is not 32 bytes in base64
-stops Icy at start.
+Without `ICY_SECRETS_KEY` Icy still starts. A token or a signing secret
+cannot be set then. A webhook that has one is not sent, since Icy never
+sends a webhook without its token or its signature. Those deliveries fail
+until Icy is started with the key. If the key is lost, clear each one with
+`--no-bearer` or `--no-secret`, start Icy with a new key, and set them
+again. A key that is not 32 bytes in base64 stops Icy at start.
 
-Only bearer tokens are encrypted. The webhook URL and the secret that signs
-the payload are stored as you give them. A token and a signing secret are
-both read from stdin, so that they do not end up in shell history or in a
+A signing secret from before they were encrypted keeps working as it is.
+Icy encrypts it the first time it starts with a key.
+
+The webhook URL is not encrypted. A token and a signing secret are both
+read from stdin, so that they do not end up in shell history or in a
 process list. The server log shows the name of an ssh command and of its
 flags, and masks every argument.
 
@@ -1356,8 +1358,8 @@ To change the key:
    replaces in `ICY_SECRETS_KEY_OLD`. Icy seals new tokens with the new key
    and opens tokens with either.
 3. Run `icy admin rotate-secrets-key` with the same two variables set. It
-   seals every token with the new key, in one transaction. A token that
-   neither key opens stops it, and nothing is changed.
+   seals every token and signing secret with the new key, in one
+   transaction. One that neither key opens stops it, and nothing is changed.
 4. Restart Icy without `ICY_SECRETS_KEY_OLD`.
 
 #### Example: Buildkite
@@ -1704,8 +1706,12 @@ If you’re curious about the inner workings of this problem have a look at:
 - Release files are on after an upgrade, with a limit of 1 GiB for one
   file. Set `releases.enabled: false` to turn them off. Back up
   `data/releases` together with the database.
-- A webhook bearer token needs a key in the environment of the server, in
-  `ICY_SECRETS_KEY`. See [Bearer tokens](#bearer-tokens).
+- A webhook bearer token or signing secret needs a key in the environment
+  of the server, in `ICY_SECRETS_KEY`. See [Bearer tokens](#bearer-tokens).
+  A signing secret that is already stored keeps working, and is encrypted
+  the first time Icy starts with a key.
+- The signing secret of a webhook is read from stdin, with `--secret-stdin`.
+  The `--secret` flag is gone.
 
 ## Contributing
 

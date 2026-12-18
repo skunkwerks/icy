@@ -61,6 +61,25 @@ func storedWebhook(t *testing.T, ctx context.Context, repo proto.Repository, id 
 	return webhook.Hook{Webhook: h}
 }
 
+// openSecret returns the signing secret of a webhook in clear. It fails the
+// test if the stored value is not encrypted.
+func openSecret(t *testing.T, ctx context.Context, repo proto.Repository, id int64) string {
+	t.Helper()
+	stored := storedWebhook(t, ctx, repo, id).Secret
+	if !secrets.IsSealed(stored) {
+		t.Fatalf("the signing secret is stored in clear: %q", stored)
+	}
+	keys, err := config.FromContext(ctx).Secrets()
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := keys.Open(stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(plain)
+}
+
 func TestWebhookBearerTokenServerAdminOnly(t *testing.T) {
 	is := is.New(t)
 	ctx, be := newWebhookTestContext(t)
@@ -253,17 +272,17 @@ func TestWebhookSecretFromStdinOnly(t *testing.T) {
 	is.NoErr(err)
 	is.Equal(len(hooks), 1)
 	id := hooks[0].ID
-	is.Equal(storedWebhook(t, ctx, repo, id).Secret, "s3cret with a space")
+	is.Equal(openSecret(t, ctx, repo, id), "s3cret with a space")
 
 	// An update that does not name the secret keeps it.
 	_, err = runRepoStdin(t, ownerCtx, "", "webhook", "update", "app", "1", "--active", "false")
 	is.NoErr(err)
-	is.Equal(storedWebhook(t, ctx, repo, id).Secret, "s3cret with a space")
+	is.Equal(openSecret(t, ctx, repo, id), "s3cret with a space")
 
 	// It can be replaced, and it can be removed.
 	_, err = runRepoStdin(t, ownerCtx, "next\r\n", "webhook", "update", "app", "1", "--secret-stdin")
 	is.NoErr(err)
-	is.Equal(storedWebhook(t, ctx, repo, id).Secret, "next")
+	is.Equal(openSecret(t, ctx, repo, id), "next")
 	_, err = runRepoStdin(t, ownerCtx, "", "webhook", "update", "app", "1", "--no-secret")
 	is.NoErr(err)
 	is.Equal(storedWebhook(t, ctx, repo, id).Secret, "")

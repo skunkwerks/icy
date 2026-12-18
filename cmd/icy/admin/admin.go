@@ -70,13 +70,13 @@ var (
 
 	rotateSecretsKeyCmd = &cobra.Command{
 		Use:   "rotate-secrets-key",
-		Short: "Seal webhook bearer tokens with the current secrets key",
-		Long: `Seal webhook bearer tokens with the current secrets key.
+		Short: "Seal webhook tokens and signing secrets with the current secrets key",
+		Long: `Seal webhook bearer tokens and signing secrets with the current secrets key.
 
 The keys come from the environment and are never written to disk:
 
-  ICY_SECRETS_KEY      the current key, which seals new tokens
-  ICY_SECRETS_KEY_OLD  the key it replaces, which only opens tokens
+  ICY_SECRETS_KEY      the current key, which seals new values
+  ICY_SECRETS_KEY_OLD  the key it replaces, which only opens values
 
 To change the key:
 
@@ -86,7 +86,7 @@ To change the key:
   3. Run this command with the same two variables set.
   4. Restart the server without ICY_SECRETS_KEY_OLD.
 
-A token that neither key opens stops the command, and nothing is changed.`,
+A value that neither key opens stops the command, and nothing is changed.`,
 		Args:               cobra.NoArgs,
 		PersistentPreRunE:  cmd.InitBackendContext,
 		PersistentPostRunE: cmd.CloseDBContext,
@@ -97,7 +97,7 @@ A token that neither key opens stops the command, and nothing is changed.`,
 			if err != nil {
 				return fmt.Errorf("rotate secrets key: %w", err)
 			}
-			c.Printf("Sealed %d bearer tokens with the current key.\n", n)
+			c.Printf("Sealed %d webhook tokens and signing secrets with the current key.\n", n)
 			return nil
 		},
 	}
@@ -107,7 +107,7 @@ A token that neither key opens stops the command, and nothing is changed.`,
 		Short: "Print a new secrets key",
 		Long: `Print a new random secrets key, for the ICY_SECRETS_KEY environment variable.
 
-The key seals webhook bearer tokens. Icy never stores it. Keep it in the
+The key seals webhook bearer tokens and signing secrets. Icy never stores it. Keep it in the
 place where you keep the other secrets of the server, and give it to the
 server through its environment.`,
 		Args: cobra.NoArgs,

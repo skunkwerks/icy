@@ -292,7 +292,14 @@ func (w *Worker) send(ctx context.Context, item models.QueuedWebhookDelivery) (r
 	headers.Add("X-Icy-Event", Event(item.Event).String())
 	headers.Add("X-Icy-Delivery", item.ID.String())
 	if item.Secret != "" {
-		sig := hmac.New(sha256.New, []byte(item.Secret))
+		secret, err := w.signingSecret(item.Secret)
+		if err != nil {
+			// Never send without the signature. The detail goes to the
+			// server log only, since repo admins read the delivery log.
+			w.logger.Error("cannot open webhook signing secret", "webhook", item.WebhookID, "delivery", item.ID, "err", err)
+			return record{reqHeaders: formatHeaders(headers)}, errSecretUnavailable
+		}
+		sig := hmac.New(sha256.New, secret)
 		sig.Write([]byte(item.RequestBody)) //nolint:errcheck
 		headers.Add("X-Icy-Signature", "sha256="+hex.EncodeToString(sig.Sum(nil)))
 	}
@@ -373,6 +380,20 @@ func redact(v string) string {
 // errBearerUnavailable is recorded when a webhook has a bearer token that
 // cannot be opened. Nothing is sent.
 var errBearerUnavailable = errors.New("bearer token cannot be decrypted, see the server log")
+
+// errSecretUnavailable is recorded for a delivery whose signing secret
+// cannot be opened. Nothing is sent.
+var errSecretUnavailable = errors.New("signing secret cannot be decrypted, see the server log")
+
+// signingSecret returns the secret that signs a payload. A stored value
+// that is not sealed is from before secrets were encrypted. It is used as
+// it is, until the server seals it at its next start with a key.
+func (w *Worker) signingSecret(stored string) ([]byte, error) {
+	if !secrets.IsSealed(stored) {
+		return []byte(stored), nil
+	}
+	return w.keys.Open(stored) //nolint:wrapcheck
+}
 
 // bearerToken opens a sealed bearer token with the secrets keys.
 func (w *Worker) bearerToken(sealed string) (string, error) {

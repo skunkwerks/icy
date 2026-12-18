@@ -143,15 +143,16 @@ func webhookCreateCommand() *cobra.Command {
 				}
 				opts.BearerToken = &token
 			}
-			secret := ""
 			if secretStdin {
-				if secret, err = readSecret(cmd); err != nil {
+				secret, err := readSecret(cmd)
+				if err != nil {
 					return err
 				}
+				opts.Secret = &secret
 			}
 
 			url := utils.Sanitize(args[1])
-			return be.CreateWebhook(ctx, repo, strings.TrimSpace(url), ct, secret, evs, active, opts)
+			return be.CreateWebhook(ctx, repo, strings.TrimSpace(url), ct, evs, active, opts)
 		},
 	}
 
@@ -236,16 +237,6 @@ func webhookUpdateCommand() *cobra.Command {
 				return proto.ErrUnauthorized
 			}
 
-			newSecret := wh.Secret
-			switch {
-			case secretStdin:
-				if newSecret, err = readSecret(cmd); err != nil {
-					return err
-				}
-			case noSecret:
-				newSecret = ""
-			}
-
 			newActive := wh.Active
 			if active != "" {
 				active, err := strconv.ParseBool(active)
@@ -305,7 +296,18 @@ func webhookUpdateCommand() *cobra.Command {
 				opts.BearerToken = new(string)
 			}
 
-			return be.UpdateWebhook(ctx, repo, id, newURL, newContentType, newSecret, newEvents, newActive, opts)
+			switch {
+			case secretStdin:
+				secret, err := readSecret(cmd)
+				if err != nil {
+					return err
+				}
+				opts.Secret = &secret
+			case noSecret:
+				opts.Secret = new(string)
+			}
+
+			return be.UpdateWebhook(ctx, repo, id, newURL, newContentType, newEvents, newActive, opts)
 		},
 	}
 

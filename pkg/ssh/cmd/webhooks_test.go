@@ -38,7 +38,7 @@ func TestWebhookDeliveriesAreScopedToRepository(t *testing.T) {
 	victim := proto.UserFromContext(victimCtx)
 	victimRepo, err := be.CreateRepository(victimCtx, "victim-repo", victim, proto.RepositoryOptions{Private: true})
 	is.NoErr(err)
-	is.NoErr(be.CreateWebhook(victimCtx, victimRepo, "http://example.com/hook", webhook.ContentTypeJSON, "s3cret", []webhook.Event{webhook.EventPush}, true, backend.WebhookOptions{}))
+	is.NoErr(be.CreateWebhook(victimCtx, victimRepo, "http://example.com/hook", webhook.ContentTypeJSON, []webhook.Event{webhook.EventPush}, true, backend.WebhookOptions{}))
 
 	victimHooks, err := be.ListWebhooks(victimCtx, victimRepo)
 	is.NoErr(err)
@@ -111,7 +111,7 @@ func TestWebhookDeleteAndRedeliver(t *testing.T) {
 	owner := proto.UserFromContext(ownerCtx)
 	repo, err := be.CreateRepository(ownerCtx, "app", owner, proto.RepositoryOptions{})
 	is.NoErr(err)
-	is.NoErr(be.CreateWebhook(ownerCtx, repo, "http://example.com/hook", webhook.ContentTypeJSON, "", []webhook.Event{webhook.EventPush}, true, backend.WebhookOptions{}))
+	is.NoErr(be.CreateWebhook(ownerCtx, repo, "http://example.com/hook", webhook.ContentTypeJSON, []webhook.Event{webhook.EventPush}, true, backend.WebhookOptions{}))
 	hooks, err := be.ListWebhooks(ownerCtx, repo)
 	is.NoErr(err)
 	is.Equal(len(hooks), 1)
@@ -165,7 +165,7 @@ func TestWebhookURLPasswordIsHidden(t *testing.T) {
 	repo, err := be.CreateRepository(ownerCtx, "app", owner, proto.RepositoryOptions{})
 	is.NoErr(err)
 	const withPassword = "https://ci:hunter2@example.com/hook?job=build"
-	is.NoErr(be.CreateWebhook(ownerCtx, repo, withPassword, webhook.ContentTypeJSON, "", []webhook.Event{webhook.EventPush}, true, backend.WebhookOptions{}))
+	is.NoErr(be.CreateWebhook(ownerCtx, repo, withPassword, webhook.ContentTypeJSON, []webhook.Event{webhook.EventPush}, true, backend.WebhookOptions{}))
 	hooks, err := be.ListWebhooks(ownerCtx, repo)
 	is.NoErr(err)
 	hookID := strconv.FormatInt(hooks[0].ID, 10)

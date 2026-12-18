@@ -26,8 +26,12 @@ func (b *Backend) webhookAllowlist() ssrf.AllowedNetworks {
 }
 
 // WebhookOptions are the webhook settings that go beyond the URL, content
-// type, secret, events and active flag.
+// type, events and active flag.
 type WebhookOptions struct {
+	// Secret is the secret that signs the payload, in clear text. nil
+	// keeps the current secret, and a pointer to "" clears it. It is
+	// stored encrypted with the secrets key of the server.
+	Secret *string
 	// Format is the payload format. When empty, CreateWebhook uses the icy
 	// format and UpdateWebhook keeps the current one.
 	Format webhook.Format
@@ -39,7 +43,7 @@ type WebhookOptions struct {
 }
 
 // CreateWebhook creates a webhook for a repository.
-func (b *Backend) CreateWebhook(ctx context.Context, repo proto.Repository, url string, contentType webhook.ContentType, secret string, events []webhook.Event, active bool, opts WebhookOptions) error {
+func (b *Backend) CreateWebhook(ctx context.Context, repo proto.Repository, url string, contentType webhook.ContentType, events []webhook.Event, active bool, opts WebhookOptions) error {
 	dbx := db.FromContext(ctx)
 	datastore := store.FromContext(ctx)
 	url = utils.Sanitize(url)
@@ -65,6 +69,13 @@ func (b *Backend) CreateWebhook(ctx context.Context, repo proto.Repository, url 
 	if opts.BearerToken != nil && *opts.BearerToken != "" {
 		var err error
 		if sealed, err = b.sealBearerToken(url, *opts.BearerToken); err != nil {
+			return err
+		}
+	}
+	var secret string
+	if opts.Secret != nil && *opts.Secret != "" {
+		var err error
+		if secret, err = b.sealSecret(*opts.Secret); err != nil {
 			return err
 		}
 	}
@@ -100,6 +111,22 @@ func (b *Backend) CreateWebhook(ctx context.Context, repo proto.Repository, url 
 	}
 
 	return nil
+}
+
+// sealSecret checks a signing secret and encrypts it with the secrets key.
+func (b *Backend) sealSecret(secret string) (string, error) {
+	if err := webhook.ValidateSecret(secret); err != nil {
+		return "", err //nolint:wrapcheck
+	}
+	keys, err := b.cfg.Secrets()
+	if err != nil {
+		return "", err //nolint:wrapcheck
+	}
+	sealed, err := keys.Seal([]byte(secret))
+	if errors.Is(err, secrets.ErrNoKey) {
+		return "", fmt.Errorf("cannot store the signing secret: the server has no secrets key, start it with %s set", secrets.EnvKey)
+	}
+	return sealed, err //nolint:wrapcheck
 }
 
 // sealBearerToken checks that token may be sent to url and encrypts it
@@ -200,7 +227,7 @@ func (b *Backend) ListWebhooks(ctx context.Context, repo proto.Repository) ([]we
 }
 
 // UpdateWebhook updates a webhook.
-func (b *Backend) UpdateWebhook(ctx context.Context, repo proto.Repository, id int64, url string, contentType webhook.ContentType, secret string, updatedEvents []webhook.Event, active bool, opts WebhookOptions) error {
+func (b *Backend) UpdateWebhook(ctx context.Context, repo proto.Repository, id int64, url string, contentType webhook.ContentType, updatedEvents []webhook.Event, active bool, opts WebhookOptions) error {
 	dbx := db.FromContext(ctx)
 	datastore := store.FromContext(ctx)
 
@@ -245,6 +272,17 @@ func (b *Backend) UpdateWebhook(ctx context.Context, repo proto.Repository, id i
 	case sealed != "" && url != current.URL:
 		if err := webhook.ValidateBearerURL(url, b.webhookAllowlist()); err != nil {
 			return err //nolint:wrapcheck
+		}
+	}
+
+	// The stored secret is kept as it is unless a new one is given.
+	secret := current.Secret
+	if opts.Secret != nil {
+		secret = ""
+		if *opts.Secret != "" {
+			if secret, err = b.sealSecret(*opts.Secret); err != nil {
+				return err
+			}
 		}
 	}
 

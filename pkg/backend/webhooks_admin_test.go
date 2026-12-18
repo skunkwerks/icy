@@ -43,7 +43,7 @@ func TestWebhookTokenNeedsServerAdmin(t *testing.T) {
 
 	// Setting a token on a new webhook.
 	for name, ctx := range map[string]context.Context{"repo owner": bobCtx, "nobody": base} {
-		err := be.CreateWebhook(ctx, repo, url, webhook.ContentTypeJSON, "", events, true, WebhookOptions{BearerToken: &token})
+		err := be.CreateWebhook(ctx, repo, url, webhook.ContentTypeJSON, events, true, WebhookOptions{BearerToken: &token})
 		if !errors.Is(err, proto.ErrUnauthorized) {
 			t.Errorf("%s: create with a token = %v, want ErrUnauthorized", name, err)
 		}
@@ -52,7 +52,7 @@ func TestWebhookTokenNeedsServerAdmin(t *testing.T) {
 	is.NoErr(err)
 	is.Equal(len(hooks), 0)
 
-	is.NoErr(be.CreateWebhook(adminCtx, repo, url, webhook.ContentTypeJSON, "", events, true, WebhookOptions{BearerToken: &token}))
+	is.NoErr(be.CreateWebhook(adminCtx, repo, url, webhook.ContentTypeJSON, events, true, WebhookOptions{BearerToken: &token}))
 	hooks, err = be.ListWebhooks(base, repo)
 	is.NoErr(err)
 	is.Equal(len(hooks), 1)
@@ -63,13 +63,13 @@ func TestWebhookTokenNeedsServerAdmin(t *testing.T) {
 	// Changing the token, clearing it, or moving the webhook that has it.
 	for name, try := range map[string]func(ctx context.Context) error{
 		"new token": func(ctx context.Context) error {
-			return be.UpdateWebhook(ctx, repo, id, url, webhook.ContentTypeJSON, "", events, true, WebhookOptions{BearerToken: &token})
+			return be.UpdateWebhook(ctx, repo, id, url, webhook.ContentTypeJSON, events, true, WebhookOptions{BearerToken: &token})
 		},
 		"clear token": func(ctx context.Context) error {
-			return be.UpdateWebhook(ctx, repo, id, url, webhook.ContentTypeJSON, "", events, true, WebhookOptions{BearerToken: &clear})
+			return be.UpdateWebhook(ctx, repo, id, url, webhook.ContentTypeJSON, events, true, WebhookOptions{BearerToken: &clear})
 		},
 		"move": func(ctx context.Context) error {
-			return be.UpdateWebhook(ctx, repo, id, "https://1.0.0.1/elsewhere", webhook.ContentTypeJSON, "", events, true, WebhookOptions{})
+			return be.UpdateWebhook(ctx, repo, id, "https://1.0.0.1/elsewhere", webhook.ContentTypeJSON, events, true, WebhookOptions{})
 		},
 	} {
 		for who, ctx := range map[string]context.Context{"repo owner": bobCtx, "nobody": base} {
@@ -84,13 +84,14 @@ func TestWebhookTokenNeedsServerAdmin(t *testing.T) {
 	is.Equal(got.BearerToken, sealed)
 
 	// The repo owner may still change everything else.
-	is.NoErr(be.UpdateWebhook(bobCtx, repo, id, url, webhook.ContentTypeJSON, "s3cret", events, false, WebhookOptions{}))
+	secret := "s3cret"
+	is.NoErr(be.UpdateWebhook(bobCtx, repo, id, url, webhook.ContentTypeJSON, events, false, WebhookOptions{Secret: &secret}))
 	got, err = be.Webhook(base, repo, id)
 	is.NoErr(err)
 	is.Equal(got.Active, false)
 	is.Equal(got.BearerToken, sealed)
 
 	// And a server admin may do all three.
-	is.NoErr(be.UpdateWebhook(adminCtx, repo, id, "https://1.0.0.1/elsewhere", webhook.ContentTypeJSON, "", events, true, WebhookOptions{}))
-	is.NoErr(be.UpdateWebhook(adminCtx, repo, id, "https://1.0.0.1/elsewhere", webhook.ContentTypeJSON, "", events, true, WebhookOptions{BearerToken: &clear}))
+	is.NoErr(be.UpdateWebhook(adminCtx, repo, id, "https://1.0.0.1/elsewhere", webhook.ContentTypeJSON, events, true, WebhookOptions{}))
+	is.NoErr(be.UpdateWebhook(adminCtx, repo, id, "https://1.0.0.1/elsewhere", webhook.ContentTypeJSON, events, true, WebhookOptions{BearerToken: &clear}))
 }

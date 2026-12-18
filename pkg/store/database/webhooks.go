@@ -191,6 +191,21 @@ func (*webhookStore) ListWebhooksWithBearerToken(ctx context.Context, h db.Handl
 	return whs, err
 }
 
+// UpdateWebhookSecret implements store.WebhookStore.
+func (*webhookStore) UpdateWebhookSecret(ctx context.Context, h db.Handler, repoID int64, id int64, secret string) error {
+	query := h.Rebind(`UPDATE webhooks SET secret = ?, updated_at = CURRENT_TIMESTAMP WHERE repo_id = ? AND id = ?;`)
+	_, err := h.ExecContext(ctx, query, secret, repoID, id)
+	return err
+}
+
+// ListWebhooksWithSecret implements store.WebhookStore.
+func (*webhookStore) ListWebhooksWithSecret(ctx context.Context, h db.Handler) ([]models.Webhook, error) {
+	query := h.Rebind(`SELECT * FROM webhooks WHERE secret <> '' ORDER BY id;`)
+	var whs []models.Webhook
+	err := h.SelectContext(ctx, &whs, query)
+	return whs, err
+}
+
 // CreateWebhookQueueItem implements store.WebhookStore.
 func (*webhookStore) CreateWebhookQueueItem(ctx context.Context, h db.Handler, id uuid.UUID, webhookID int64, event int, contentType int, requestBody string, nextAttemptAt int64) error {
 	query := h.Rebind(`INSERT INTO webhook_queue (id, webhook_id, event, content_type, request_body, next_attempt_at)

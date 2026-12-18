@@ -21,7 +21,7 @@ func TestCollaboratorEventHasRepositoryURLs(t *testing.T) {
 
 	_, err := be.CreateUser(ctx, "bob", proto.UserOptions{})
 	is.NoErr(err)
-	is.NoErr(be.CreateWebhook(ctx, repo, "https://1.1.1.1/hook", webhook.ContentTypeJSON, "", []webhook.Event{webhook.EventCollaborator}, true, WebhookOptions{}))
+	is.NoErr(be.CreateWebhook(ctx, repo, "https://1.1.1.1/hook", webhook.ContentTypeJSON, []webhook.Event{webhook.EventCollaborator}, true, WebhookOptions{}))
 	is.NoErr(be.AddCollaborator(ctx, "repo", "bob", access.ReadWriteAccess))
 
 	hooks, err := be.ListWebhooks(ctx, repo)

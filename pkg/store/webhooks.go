@@ -28,6 +28,12 @@ type WebhookStore interface {
 	// ListWebhooksWithBearerToken returns every webhook, of any repository,
 	// that has a bearer token.
 	ListWebhooksWithBearerToken(ctx context.Context, h db.Handler) ([]models.Webhook, error)
+	// UpdateWebhookSecret sets the stored signing secret of a webhook. An
+	// empty secret clears it.
+	UpdateWebhookSecret(ctx context.Context, h db.Handler, repoID int64, id int64, secret string) error
+	// ListWebhooksWithSecret returns every webhook, of any repository, that
+	// has a signing secret.
+	ListWebhooksWithSecret(ctx context.Context, h db.Handler) ([]models.Webhook, error)
 	// DeleteWebhookByID deletes a webhook by its ID.
 	DeleteWebhookByID(ctx context.Context, h db.Handler, id int64) error
 	// DeleteWebhookForRepoByID deletes a webhook for a repository by its ID.
