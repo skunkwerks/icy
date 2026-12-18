@@ -26,6 +26,11 @@ func TestSecretsKeyLifecycle(t *testing.T) {
 	ctx = config.WithContext(ctx, cfg)
 	ctx = db.WithContext(ctx, be.db)
 	ctx = store.WithContext(ctx, be.store)
+	admin, err := be.User(ctx, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx = proto.WithUserContext(ctx, admin)
 	path := secrets.KeyPath(cfg.DataPath)
 
 	// Without a key, a token cannot be stored.
@@ -87,6 +92,11 @@ func TestSecretsKeyDamaged(t *testing.T) {
 	ctx = config.WithContext(ctx, cfg)
 	ctx = db.WithContext(ctx, be.db)
 	ctx = store.WithContext(ctx, be.store)
+	admin, err := be.User(ctx, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx = proto.WithUserContext(ctx, admin)
 	path := secrets.KeyPath(cfg.DataPath)
 	is.NoErr(os.WriteFile(path, []byte("short"), 0o600))
 
@@ -188,6 +198,11 @@ func TestSecretsKeyRotationWhileServing(t *testing.T) {
 	ctx = config.WithContext(ctx, cfg)
 	ctx = db.WithContext(ctx, be.db)
 	ctx = store.WithContext(ctx, be.store)
+	admin, err := be.User(ctx, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx = proto.WithUserContext(ctx, admin)
 	path := secrets.KeyPath(cfg.DataPath)
 	is.NoErr(be.EnsureSecretsKey(ctx))
 	repo, err := be.CreateRepository(ctx, "repo", nil, proto.RepositoryOptions{})

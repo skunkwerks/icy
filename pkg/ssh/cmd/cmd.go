@@ -202,17 +202,10 @@ func IsPublicKeyAdmin(cfg *config.Config, pk ssh.PublicKey) bool {
 // their public key is one of the configured admin keys, or their account has
 // the admin flag set.
 //
-// This is the single source of truth for "is this caller a server admin".
-// Every authorization gate defers to it so the definition cannot drift.
+// The definition is backend.IsServerAdmin, which the backend uses for its
+// own checks too. Every gate here defers to it so that it cannot drift.
 func isServerAdmin(ctx context.Context) bool {
-	cfg := config.FromContext(ctx)
-	pk := sshutils.PublicKeyFromContext(ctx)
-	if IsPublicKeyAdmin(cfg, pk) {
-		return true
-	}
-
-	user := proto.UserFromContext(ctx)
-	return user != nil && user.IsAdmin()
+	return backend.IsServerAdmin(ctx, config.FromContext(ctx))
 }
 
 // repoArg returns the repository name from a repo-scoped command's arguments.

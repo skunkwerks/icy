@@ -32,7 +32,8 @@ type WebhookOptions struct {
 	Format webhook.Format
 	// BearerToken is the token to send in the Authorization header, in
 	// clear text. nil keeps the current token, and a pointer to "" clears
-	// it. Callers must allow only server admins to set it.
+	// it. Only a server admin may set or clear it, or move a webhook that
+	// has one to another URL. The backend refuses anyone else.
 	BearerToken *string
 }
 
@@ -53,6 +54,10 @@ func (b *Backend) CreateWebhook(ctx context.Context, repo proto.Repository, url 
 	}
 	if err := webhook.ValidateFormat(format, events, contentType); err != nil {
 		return err //nolint:wrapcheck
+	}
+
+	if opts.BearerToken != nil && !IsServerAdmin(ctx, b.cfg) {
+		return proto.ErrUnauthorized
 	}
 
 	var sealed string
@@ -222,6 +227,12 @@ func (b *Backend) UpdateWebhook(ctx context.Context, repo proto.Repository, id i
 	current, err := datastore.GetWebhookByID(ctx, dbx, repo.ID(), id)
 	if err != nil {
 		return db.WrapError(err)
+	}
+
+	// A token goes to whatever URL the webhook has. So only those who may
+	// set a token may change it, clear it, or move its webhook.
+	if (opts.BearerToken != nil || (current.BearerToken != "" && url != current.URL)) && !IsServerAdmin(ctx, b.cfg) {
+		return proto.ErrUnauthorized
 	}
 
 	// Check a new URL to prevent SSRF attacks. A URL that stays the same
