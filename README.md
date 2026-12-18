@@ -929,6 +929,7 @@ release files off. The server then has no release URLs. A download answers
 | file already exists | 409 |
 | empty body, malformed checksum | 400 |
 | over the size limit | 413 |
+| upload sends nothing for two minutes | 408 |
 | checksum does not match | 422 |
 
 A private repository you cannot read and a repository that does not exist

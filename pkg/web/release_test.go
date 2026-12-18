@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -10,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -833,4 +835,58 @@ func TestReleaseLegacyNames(t *testing.T) {
 			is.True(!strings.Contains(w.Body.String(), "legacy"))
 		}
 	}
+}
+
+// TestReleaseUploadStalls checks that an upload that stops sending is ended
+// by the server, and leaves nothing behind. Without a limit a caller with
+// write access could hold a connection open for good.
+func TestReleaseUploadStalls(t *testing.T) {
+	is := is.New(t)
+	f := newReleaseFixture(t)
+	writer := "Token " + f.token(t, f.writer)
+
+	old := releaseUploadIdle
+	releaseUploadIdle = 200 * time.Millisecond
+	t.Cleanup(func() { releaseUploadIdle = old })
+
+	srv := httptest.NewServer(f.handler)
+	t.Cleanup(srv.Close)
+	conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+	is.NoErr(err)
+	defer conn.Close() //nolint:errcheck
+
+	// Promise 100 bytes, send 3, then say nothing.
+	_, err = fmt.Fprintf(conn, "PUT /pub/releases/v1/stalled.bin HTTP/1.1\r\nHost: icy\r\nAuthorization: %s\r\nContent-Length: 100\r\n\r\nabc", writer)
+	is.NoErr(err)
+
+	is.NoErr(conn.SetReadDeadline(time.Now().Add(5 * time.Second)))
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatalf("the server did not end a stalled upload: %v", err)
+	}
+	defer resp.Body.Close() //nolint:errcheck
+	is.Equal(resp.StatusCode, http.StatusRequestTimeout)
+
+	is.Equal(len(f.assets(t, "pub")), 1)
+	is.Equal(len(dirNames(t, filepath.Join(f.releaseDir(t, "pub"), "incomplete"))), 0)
+
+	// A connection that is only idle between two uploads is not cut off:
+	// the limit is on a body that stands still, not on the connection.
+	keep, err := net.Dial("tcp", srv.Listener.Addr().String())
+	is.NoErr(err)
+	defer keep.Close() //nolint:errcheck
+	rd := bufio.NewReader(keep)
+	for _, name := range []string{"one.bin", "two.bin"} {
+		_, err = fmt.Fprintf(keep, "PUT /pub/releases/v1/%s HTTP/1.1\r\nHost: icy\r\nAuthorization: %s\r\nContent-Length: 3\r\n\r\nabc", name, writer)
+		is.NoErr(err)
+		is.NoErr(keep.SetReadDeadline(time.Now().Add(5 * time.Second)))
+		resp, err := http.ReadResponse(rd, nil)
+		is.NoErr(err)
+		_, err = io.Copy(io.Discard, resp.Body)
+		is.NoErr(err)
+		resp.Body.Close() //nolint:errcheck
+		is.Equal(resp.StatusCode, http.StatusCreated)
+		time.Sleep(3 * releaseUploadIdle)
+	}
+	is.Equal(len(f.assets(t, "pub")), 3)
 }

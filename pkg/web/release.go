@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -221,6 +222,8 @@ func releaseErrorStatus(err error) int {
 		errors.Is(err, proto.ErrReleaseAssetEmpty),
 		errors.Is(err, io.ErrUnexpectedEOF):
 		return http.StatusBadRequest
+	case errors.Is(err, os.ErrDeadlineExceeded):
+		return http.StatusRequestTimeout
 	}
 	return http.StatusInternalServerError
 }
@@ -237,9 +240,29 @@ func renderReleaseFailure(w http.ResponseWriter, r *http.Request, err error) {
 		renderReleaseError(w, code, proto.ErrReleaseAssetTooLarge.Error())
 	case errors.Is(err, io.ErrUnexpectedEOF):
 		renderReleaseError(w, code, "upload ended early")
+	case code == http.StatusRequestTimeout:
+		renderReleaseError(w, code, "upload stopped sending")
 	default:
 		renderReleaseError(w, code, err.Error())
 	}
+}
+
+// releaseUploadIdle is how long an upload may send nothing before the
+// server ends it. Without it a caller with write access could hold a
+// connection open for good.
+var releaseUploadIdle = 2 * time.Minute
+
+// idleReader reads a request body, and gives each read its own deadline on
+// the connection. A writer that cannot set deadlines is left alone.
+type idleReader struct {
+	r    io.Reader
+	rc   *http.ResponseController
+	idle time.Duration
+}
+
+func (i *idleReader) Read(p []byte) (int, error) {
+	i.rc.SetReadDeadline(time.Now().Add(i.idle)) //nolint:errcheck
+	return i.r.Read(p)
 }
 
 // releaseAssetJSON is the answer to a successful upload.
@@ -261,15 +284,23 @@ func (h *releaseHandler) upload(w http.ResponseWriter, r *http.Request, repo pro
 	// The backend checks the form of the checksum before it reads the body.
 	sum := r.Header.Get("X-Checksum-Sha256")
 
+	// An upload may take as long as it needs, but not stand still. The
+	// read deadline moves forward with each read. It is left in place at
+	// the end on purpose: the server reads what is left of a body before
+	// it answers, and that read must not wait for a caller who has
+	// stopped sending. The server sets its own deadline for the next
+	// request on the connection.
+	rc := http.NewResponseController(w)
+
 	// Content-Length is only used to refuse early. The cap that counts is
 	// on the bytes read.
-	body := io.Reader(r.Body)
+	body := io.Reader(&idleReader{r: r.Body, rc: rc, idle: releaseUploadIdle})
 	if limit := cfg.Releases.MaxFileSize; limit > 0 {
 		if r.ContentLength > limit {
 			renderReleaseError(w, http.StatusRequestEntityTooLarge, proto.ErrReleaseAssetTooLarge.Error())
 			return
 		}
-		body = http.MaxBytesReader(w, r.Body, limit)
+		body = http.MaxBytesReader(w, io.NopCloser(body), limit)
 	}
 
 	a, err := be.CreateReleaseAsset(ctx, repo, user, tag, file, body, sum)
